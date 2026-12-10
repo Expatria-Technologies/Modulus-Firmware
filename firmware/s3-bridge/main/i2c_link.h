@@ -2,9 +2,10 @@
  * I2C link to grblHAL — the bridge is an I2C device, grblHAL is the host.
  *
  * Module -> grblHAL: bytes are queued here and KPSTR is pulled low. grblHAL
- *   reads 32-byte frames: [hdr][31 data], hdr bits 0-5 = COUNT, bit 6 = HALT
- *   asserted, bit 7 = MORE data waiting. Realtime bytes go ahead of line data.
- * grblHAL -> module: grblHAL writes [COUNT][data...], COUNT 1-31.
+ *   reads 128-byte frames: [hdr][127 data], hdr bits 0-6 = COUNT, bit 7 =
+ *   MORE data waiting. Realtime bytes go ahead of line data. 128 bytes is
+ *   the grbl line limit, so a whole line fits in one frame.
+ * grblHAL -> module: grblHAL writes [COUNT][data...], COUNT 1-127.
  *
  * Must match the grblHAL I2C stream plugin; see the wire-protocol spec.
  */
@@ -18,10 +19,9 @@
 extern "C" {
 #endif
 
-#define I2C_LINK_FRAME_SIZE   32
-#define I2C_LINK_MAX_DATA     31
-#define I2C_LINK_HDR_COUNT    0x3F
-#define I2C_LINK_HDR_HALT     0x40
+#define I2C_LINK_FRAME_SIZE   128
+#define I2C_LINK_MAX_DATA     127
+#define I2C_LINK_HDR_COUNT    0x7F
 #define I2C_LINK_HDR_MORE     0x80
 
 /* Install the I2C slave on the board's SDA/SCL, configure KPSTR, start tasks. */

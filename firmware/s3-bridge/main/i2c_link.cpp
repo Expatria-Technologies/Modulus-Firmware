@@ -4,7 +4,7 @@
  * Module -> grblHAL (host reads):
  *   i2c_link_send() -> realtime / line stream buffers -> KPSTR low
  *   grblHAL addresses us for a read -> driver stretches SCL and calls
- *   on_request (ISR) -> tx task builds one 32-byte frame -> i2c_slave_write()
+ *   on_request (ISR) -> tx task builds one 128-byte frame -> i2c_slave_write()
  *   releases the stretch -> KPSTR released once both buffers are empty.
  *
  * grblHAL -> module (host writes):
@@ -16,7 +16,6 @@
 #include "espnow_link.h"
 #include "bridge_board.h"
 #include "bridge_config.h"
-#include "halt_gpio.h"
 #include "sdkconfig.h"
 
 #include <atomic>
@@ -41,9 +40,12 @@ static const char *TAG = "i2c_link";
 
 static constexpr size_t   kLineBufSize   = 2048;  /* line data waiting for grblHAL */
 static constexpr size_t   kRtBufSize     = 64;    /* realtime bytes waiting */
-static constexpr size_t   kRxQueueDepth  = 32;    /* write frames from grblHAL */
+static constexpr size_t   kRxQueueDepth  = 16;    /* write frames from grblHAL */
 static constexpr size_t   kCoalesceMax   = 512;   /* grblHAL -> Tab5 batch size */
 static constexpr uint32_t kSlaveWriteMs  = 10;
+/* The S3 FIFO holds 32 bytes; the driver feeds the rest of a 128-byte frame
+ * from its ring buffer while stretching SCL, so it must hold a whole frame. */
+static constexpr uint32_t kSlaveBufDepth = 2 * I2C_LINK_FRAME_SIZE;
 
 typedef struct {
     uint8_t len;
@@ -187,7 +189,6 @@ static void tx_task(void *)
 
         frame[0] = static_cast<uint8_t>(n & I2C_LINK_HDR_COUNT);
         if (more) frame[0] |= I2C_LINK_HDR_MORE;
-        if (halt_gpio_is_asserted()) frame[0] |= I2C_LINK_HDR_HALT;
 
         /* Drop anything a short read left behind so frames stay aligned. */
         (void)i2c_slave_reset_tx_fifo(s_dev);
@@ -209,7 +210,7 @@ static void tx_task(void *)
 
 static IRAM_ATTR bool on_receive(i2c_slave_dev_handle_t, const i2c_slave_rx_done_event_data_t *evt, void *)
 {
-    rx_frame_t f;
+    static rx_frame_t f;   /* ISR-only scratch; too big for the ISR stack */
     const uint32_t len = evt->length > I2C_LINK_FRAME_SIZE ? I2C_LINK_FRAME_SIZE : evt->length;
     f.len = static_cast<uint8_t>(len);
     for (uint32_t i = 0; i < len; i++) f.data[i] = evt->buffer[i];
@@ -290,7 +291,7 @@ void i2c_link_init(void)
     gpio_config(&io);
     gpio_set_level(static_cast<gpio_num_t>(s_kpstr), 1);
 
-    xTaskCreatePinnedToCore(tx_task, "i2c_tx", 3072, nullptr, 9, &s_tx_task, 1);
+    xTaskCreatePinnedToCore(tx_task, "i2c_tx", 3584, nullptr, 9, &s_tx_task, 1);
     xTaskCreatePinnedToCore(rx_task, "i2c_rx", 4096, nullptr, 8, nullptr, 1);
 
     i2c_slave_config_t cfg = {};
@@ -298,8 +299,8 @@ void i2c_link_init(void)
     cfg.sda_io_num = static_cast<gpio_num_t>(s_sda);
     cfg.scl_io_num = static_cast<gpio_num_t>(s_scl);
     cfg.clk_source = I2C_CLK_SRC_DEFAULT;
-    cfg.send_buf_depth = 256;
-    cfg.receive_buf_depth = 256;
+    cfg.send_buf_depth = kSlaveBufDepth;
+    cfg.receive_buf_depth = kSlaveBufDepth;
     cfg.slave_addr = CONFIG_S3_BRIDGE_I2C_ADDR;
     cfg.addr_bit_len = I2C_ADDR_BIT_LEN_7;
     cfg.flags.enable_internal_pullup = 1; /* weak; host board provides the real pull-ups */
