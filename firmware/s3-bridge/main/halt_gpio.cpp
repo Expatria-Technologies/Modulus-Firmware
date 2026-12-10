@@ -1,5 +1,6 @@
 #include "halt_gpio.h"
 #include "bridge_board.h"
+#include "sdkconfig.h"
 
 #include <atomic>
 
@@ -39,6 +40,13 @@ void halt_gpio_rebind(int pin)
 
 void halt_gpio_set(bool assert)
 {
+#if CONFIG_S3_BRIDGE_HOST_I2C
+    /* I2C link: stop is sent as a grblHAL realtime character from the
+     * pendant, so HALT_host stays released. Asserting it when the pendant
+     * drops out may be added later. */
+    (void)assert;
+    return;
+#endif
     s_asserted.store(assert, std::memory_order_relaxed);
     if (s_pin < 0) return;
     gpio_set_level(static_cast<gpio_num_t>(s_pin), assert ? 0 : 1);

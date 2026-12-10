@@ -81,6 +81,7 @@ Board: ESP32-S3-MINI-1 on I2C_ESP32_Module / handwheel interface (pads SDA_host 
 
 - Address: **0x4A** (Kconfig `S3_BRIDGE_I2C_ADDR`)
 - Frames: grblHAL reads 32 bytes, `[hdr][31 data]` (hdr bits 0-5 = count, bit 6 = HALT, bit 7 = more). grblHAL writes `[count][data]`, count 1-31.
+- HALT_host is left released in I2C builds; the pendant stops the machine with a grblHAL realtime character instead.
 - USB shell `grbl` opens a pass-through to grblHAL. Lines are sent on Enter, `? ! ~` and Ctrl-X are sent immediately, and **Ctrl-]** returns to the shell. `uartping` tests whichever link is built in.
 
 Choose the UART link in menuconfig to keep using the wiring below.

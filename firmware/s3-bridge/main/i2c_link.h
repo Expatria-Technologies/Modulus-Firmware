@@ -3,7 +3,7 @@
  *
  * Module -> grblHAL: bytes are queued here and KPSTR is pulled low. grblHAL
  *   reads 32-byte frames: [hdr][31 data], hdr bits 0-5 = COUNT, bit 6 = HALT
- *   asserted, bit 7 = MORE data waiting. Realtime bytes go ahead of line data.
+ *   (always 0 for now: HALT is not driven on the I2C link), bit 7 = MORE data waiting. Realtime bytes go ahead of line data.
  * grblHAL -> module: grblHAL writes [COUNT][data...], COUNT 1-31.
  *
  * Must match the grblHAL I2C stream plugin; see the wire-protocol spec.
