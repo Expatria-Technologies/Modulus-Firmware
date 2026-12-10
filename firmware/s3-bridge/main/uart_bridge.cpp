@@ -14,6 +14,8 @@
 #include "bridge_config.h"
 #include "bridge_board.h"
 #include "bridge_nvs.h"
+#include "host_link.h"
+#include "sdkconfig.h"
 
 #include <atomic>
 #include <cstdint>
@@ -27,6 +29,14 @@
 #include <freertos/task.h>
 
 static const char* TAG = "uart";
+
+/* With the I2C host link the UART is never installed; the board's UART pins
+ * may be the I2C pins (mini1), so nothing here may touch them. */
+#if CONFIG_S3_BRIDGE_HOST_I2C
+static constexpr bool kUartDisabled = true;
+#else
+static constexpr bool kUartDisabled = false;
+#endif
 
 /* Pause must cover event wait (batch_ms) + idle coalesce (batch_ms). */
 static constexpr uint32_t kReinitPauseMs = 80;
@@ -337,6 +347,7 @@ static void uart_rx_task(void* arg)
             s_probe_open.store(open, std::memory_order_relaxed);
         }
         activity_led_pulse_rx();
+        host_link_console_tap(buf, static_cast<size_t>(n));
         (void)espnow_queue_to_tab5(buf, static_cast<size_t>(n));
 
         /* A noisy/floating RX pin can keep UART_DATA ready continuously. This
@@ -349,6 +360,7 @@ static void uart_rx_task(void* arg)
 void uart_bridge_send(const uint8_t* data, size_t len)
 {
     if (len == 0 || !data) return;
+    if (kUartDisabled) return;
     if (s_rx_paused.load(std::memory_order_acquire)) {
         s_uart_tx_fails.fetch_add(1, std::memory_order_relaxed);
         return;
@@ -391,6 +403,7 @@ void uart_bridge_send(const uint8_t* data, size_t len)
 
 bool uart_bridge_reinit(uint32_t baud, int tx_gpio, int rx_gpio)
 {
+    if (kUartDisabled) return false;
     s_rx_paused.store(true, std::memory_order_release);
     vTaskDelay(pdMS_TO_TICKS(kReinitPauseMs));
 
@@ -417,6 +430,7 @@ bool uart_bridge_reinit(uint32_t baud, int tx_gpio, int rx_gpio)
 
 uart_bridge_test_result_t uart_bridge_test_grbl(uint32_t timeout_ms)
 {
+    if (kUartDisabled) return UART_BRIDGE_TEST_NOT_RUN;
     bool expected = false;
     if (!s_probe_active.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
         return UART_BRIDGE_TEST_BUSY;
@@ -444,13 +458,18 @@ uart_bridge_test_result_t uart_bridge_test_grbl(uint32_t timeout_ms)
 void uart_bridge_mpg_activate()
 {
     static const uint8_t mpg_toggle = 0x8B;
-    uart_bridge_send(&mpg_toggle, 1);
+    host_link_send(&mpg_toggle, 1);
     ESP_LOGI(TAG, "Sent 0x8B - MPG mode activation request");
 }
 
 void uart_bridge_init()
 {
     load_config();
+    if (kUartDisabled) {
+        /* I2C host link: keep the saved LED / batch settings, no UART. */
+        ESP_LOGI(TAG, "UART link not built in (host link: %s)", host_link_name());
+        return;
+    }
     uart_install(s_baud, s_tx_gpio, s_rx_gpio);
 
     /*
@@ -481,6 +500,7 @@ uint32_t uart_bridge_rx_overruns() { return s_rx_overruns.load(std::memory_order
 size_t uart_bridge_rx_buffered()
 {
     size_t n = 0;
+    if (kUartDisabled) return 0;
     if (uart_get_buffered_data_len(UART_PORT_NUM, &n) != ESP_OK) return 0;
     return n;
 }
@@ -532,6 +552,7 @@ void uart_bridge_reset_stats()
 
 void uart_bridge_apply_board(void)
 {
+    if (kUartDisabled) return;
     const bridge_board_t *b = bridge_board_get();
     activity_led_init();
     uart_bridge_reinit(s_baud, b->uart_tx, b->uart_rx);

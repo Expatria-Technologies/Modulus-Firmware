@@ -1,11 +1,12 @@
 /*
  * ESP32-S3 ESP-NOW <-> UART Bridge — ESP-NOW link
  *
- * Tab5 -> inbound queue -> worker -> uart_bridge_send -> grblHAL
+ * Tab5 -> inbound queue -> worker -> host_link_send (UART or I2C) -> grblHAL
  * grblHAL -> uart_rx_task -> outbound queue -> worker -> espnow_send_to_tab5
  */
 #include "espnow_link.h"
 #include "uart_bridge.h"
+#include "host_link.h"
 #include "halt_gpio.h"
 #include "bridge_config.h"
 #include "bridge_nvs.h"
@@ -319,7 +320,7 @@ static void inbound_worker(void*)
         flush_pending_mod_ack();
         flush_pending_channel_change();
         if (xQueueReceive(s_inbound_q, &pkt, pdMS_TO_TICKS(20)) == pdTRUE) {
-            uart_bridge_send(pkt.data, pkt.len);
+            host_link_send(pkt.data, pkt.len);
         }
     }
 }

@@ -15,6 +15,9 @@ typedef struct {
     int led_on; /* 1 = active high */
     int halt;
     int rgb_gpio; /* onboard WS2812, -1 if absent */
+    int i2c_sda;  /* I2C link to grblHAL, -1 if not wired */
+    int i2c_scl;
+    int kpstr;    /* KPSTR strobe to grblHAL (open-drain, active low) */
 } bridge_board_t;
 
 void bridge_board_init(void);

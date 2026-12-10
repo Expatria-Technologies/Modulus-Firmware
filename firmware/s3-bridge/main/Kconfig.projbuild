@@ -37,4 +37,30 @@ menu "Modulus S3 bridge board"
             activity instead, so this is off by default for that board.
             When disabled, no RMT/led_strip driver is started.
 
+    choice S3_BRIDGE_HOST_LINK
+        prompt "Link to the grblHAL controller"
+        default S3_BRIDGE_HOST_I2C if S3_BRIDGE_BOARD_MINI1
+        default S3_BRIDGE_HOST_UART
+        help
+            How the bridge talks to grblHAL. UART is the original full-duplex
+            serial link. I2C makes the bridge an I2C device that grblHAL (the
+            I2C host) reads when the bridge pulls KPSTR low, using the grblHAL
+            I2C stream protocol (32-byte frames).
+
+        config S3_BRIDGE_HOST_UART
+            bool "UART (TX/RX to grblHAL serial)"
+
+        config S3_BRIDGE_HOST_I2C
+            bool "I2C device + KPSTR strobe (grblHAL I2C stream)"
+    endchoice
+
+    config S3_BRIDGE_I2C_ADDR
+        hex "I2C device address (7-bit)"
+        depends on S3_BRIDGE_HOST_I2C
+        range 0x08 0x77
+        default 0x4A
+        help
+            Must match the address configured in the grblHAL I2C stream
+            plugin. 0x4A avoids the I2C keypad (0x49) and EEPROMs (0x50-0x57).
+
 endmenu

@@ -4,6 +4,7 @@ idf_component_register(
         "espnow_link.cpp"
         "s3_ota.cpp"
         "uart_bridge.cpp"
+        "i2c_link.cpp"
         "halt_gpio.cpp"
         "bridge_board.cpp"
         "status_rgb.cpp"
@@ -15,6 +16,7 @@ idf_component_register(
         esp_netif
         esp_timer
         esp_driver_uart
+        esp_driver_i2c
         esp_driver_usb_serial_jtag
         esp_driver_gpio
         app_update

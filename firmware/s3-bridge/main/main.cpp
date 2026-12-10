@@ -6,6 +6,8 @@
 #include "bridge_board.h"
 #include "espnow_link.h"
 #include "uart_bridge.h"
+#include "i2c_link.h"
+#include "host_link.h"
 #include "halt_gpio.h"
 #include "status_rgb.h"
 
@@ -27,6 +29,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdarg>
+#include <atomic>
+#include <esp_log.h>
 
 static int shell_printf(const char* format, ...)
 {
@@ -44,13 +48,32 @@ static int shell_printf(const char* format, ...)
 
 #define printf shell_printf
 
+/* `grbl` pass-through: USB console <-> grblHAL over the host link. */
+static constexpr uint8_t kPassthroughExit = 0x1D;   /* Ctrl-] */
+static std::atomic<bool> s_passthrough{false};
+
+extern "C" void host_link_console_tap(const uint8_t* data, size_t len)
+{
+    if (!s_passthrough.load(std::memory_order_relaxed) || !data || len == 0) return;
+    (void)usb_serial_jtag_write_bytes(data, len, pdMS_TO_TICKS(20));
+}
+
+static bool host_link_self_check()
+{
+#if CONFIG_S3_BRIDGE_HOST_I2C
+    return i2c_link_self_check();
+#else
+    return uart_bridge_self_check();
+#endif
+}
+
 static bool print_boot_self_check()
 {
     bool espnow_ok = espnow_self_check();
-    bool uart_ok = uart_bridge_self_check();
-    bool all_ok = espnow_ok && uart_ok;
-    ESP_LOGI("main", "self-check ESP-NOW=%s UART=%s",
-             espnow_ok ? "PASS" : "FAIL", uart_ok ? "PASS" : "FAIL");
+    bool host_ok = host_link_self_check();
+    bool all_ok = espnow_ok && host_ok;
+    ESP_LOGI("main", "self-check ESP-NOW=%s %s=%s",
+             espnow_ok ? "PASS" : "FAIL", host_link_name(), host_ok ? "PASS" : "FAIL");
     return all_ok;
 }
 
@@ -101,7 +124,7 @@ static void print_link_health()
 static void print_status()
 {
     const bridge_board_t *b = bridge_board_get();
-    printf("\r\n=== S3 ESP-NOW <-> UART Bridge ===\r\n");
+    printf("\r\n=== S3 ESP-NOW <-> %s Bridge ===\r\n", host_link_name());
     printf("  Board            : %s  [%s]  %s\r\n", b->id, b->vendor, b->name);
     print_link_health();
     printf("  ESP-NOW channel  : %d\r\n",    espnow_get_channel());
@@ -109,10 +132,22 @@ static void print_status()
     printf("  ESP-NOW RX pkts  : %lu\r\n",   (unsigned long)espnow_rx_count());
     printf("  ESP-NOW TX pkts  : %lu\r\n",   (unsigned long)espnow_tx_count());
     printf("  ESP-NOW TX fails : %lu\r\n",   (unsigned long)espnow_fail_count());
-    printf("  UART port        : UART%d\r\n", UART_PORT_NUM);
+#if CONFIG_S3_BRIDGE_HOST_I2C
+    printf("  Host link        : I2C device 0x%02X\r\n", i2c_link_addr());
+    printf("  I2C SDA/SCL GPIO : %d / %d\r\n", i2c_link_sda_gpio(), i2c_link_scl_gpio());
+    printf("  KPSTR            : GPIO%d (%s)\r\n", i2c_link_kpstr_gpio(),
+           i2c_link_kpstr_asserted() ? "ASSERTED - data waiting" : "released");
+    printf("  Waiting for host : %u bytes\r\n", (unsigned)i2c_link_pending());
+    printf("  Frames read/wrtn : %lu / %lu (by grblHAL)\r\n",
+           (unsigned long)i2c_link_frames_read(), (unsigned long)i2c_link_frames_written());
+    printf("  Drops / bad frms : %lu / %lu\r\n",
+           (unsigned long)i2c_link_drops(), (unsigned long)i2c_link_bad_frames());
+#else
+    printf("  Host link        : UART%d\r\n", UART_PORT_NUM);
     printf("  UART baud        : %lu\r\n",   (unsigned long)uart_bridge_baud());
     printf("  UART TX GPIO     : %d\r\n",    uart_bridge_tx_gpio());
     printf("  UART RX GPIO     : %d\r\n",    uart_bridge_rx_gpio());
+#endif
     printf("  Batch trigger    : %lu ms (idle coalesce)\r\n",
            (unsigned long)uart_bridge_batch_ms());
     if (b->led_tx < 0) {
@@ -129,8 +164,13 @@ static void print_status()
     }
     printf("  HALT_host        : GPIO%d (%s)\r\n", halt_gpio_pin(),
            halt_gpio_is_asserted() ? "ASSERTED" : "released");
+#if CONFIG_S3_BRIDGE_HOST_I2C
+    printf("  Bytes -> grblHAL : %lu\r\n",   (unsigned long)i2c_link_bytes_to_host());
+    printf("  Bytes <- grblHAL : %lu\r\n",   (unsigned long)i2c_link_bytes_from_host());
+#else
     printf("  Bytes -> grblHAL : %lu\r\n",   (unsigned long)uart_bridge_bytes_tx());
     printf("  Bytes -> Tab5    : %lu\r\n",   (unsigned long)uart_bridge_bytes_rx());
+#endif
     printf("================================\r\n\r\n");
 }
 
@@ -145,7 +185,8 @@ static void print_help()
            bridge_board_get()->uart_rx);
     printf("  board                         - list boards (grouped by vendor)\r\n");
     printf("  board <id>                    - set pinout (saved)\r\n");
-    printf("  uartping                     - UART wiring test (? to grblHAL, not ESP-NOW)\r\n");
+    printf("  grbl                         - talk to grblHAL from this console (Ctrl-] exits)\r\n");
+    printf("  uartping                     - link test: send ? to grblHAL (not ESP-NOW)\r\n");
     printf("  mpgactivate                  - send 0x8B MPG mode toggle to grblHAL\r\n");
     printf("  batchms <1-20>               - UART->ESP-NOW idle coalesce (ms)\r\n");
     printf("  led on|off                   - activity LED pulses\r\n");
@@ -297,18 +338,37 @@ static void handle_command(const char* line)
 
     } else if (strcmp(cmd, "uartping") == 0) {
         /* UART-only path - does not exercise Tab5 / ESP-NOW */
-        const char* probe = "?\n";
-        uart_bridge_send((const uint8_t*)probe, 2);
-        printf("  Sent '?' to grblHAL (UART only - not ESP-NOW path)...\r\n");
+        const uint8_t probe = '?';
+#if CONFIG_S3_BRIDGE_HOST_I2C
+        uint32_t before = i2c_link_bytes_from_host();
+#else
         uint32_t before = uart_bridge_bytes_rx();
+#endif
+        host_link_send(&probe, 1);
+        printf("  Sent '?' to grblHAL (%s only - not ESP-NOW path)...\r\n", host_link_name());
         vTaskDelay(pdMS_TO_TICKS(500));
+#if CONFIG_S3_BRIDGE_HOST_I2C
+        uint32_t after  = i2c_link_bytes_from_host();
+#else
         uint32_t after  = uart_bridge_bytes_rx();
+#endif
         uint32_t delta  = after - before;
         if (delta > 0)
             printf("  grblHAL replied: %lu byte(s) received\r\n", (unsigned long)delta);
         else
+#if CONFIG_S3_BRIDGE_HOST_I2C
+            printf("  No response - check SDA=GPIO%d SCL=GPIO%d KPSTR=GPIO%d wiring, address 0x%02X and the grblHAL I2C stream plugin\r\n",
+                   i2c_link_sda_gpio(), i2c_link_scl_gpio(), i2c_link_kpstr_gpio(), i2c_link_addr());
+#else
             printf("  No response - check wiring (TX=GPIO%d -> grblHAL RX, RX=GPIO%d <- grblHAL TX) and baud (%lu)\r\n",
                    uart_bridge_tx_gpio(), uart_bridge_rx_gpio(), (unsigned long)uart_bridge_baud());
+#endif
+
+    } else if (strcmp(cmd, "grbl") == 0) {
+        printf("  grblHAL pass-through over %s. Lines are sent on Enter;\r\n", host_link_name());
+        printf("  ? ! ~ and Ctrl-X go immediately. Ctrl-] returns to this shell.\r\n");
+        s_passthrough.store(true, std::memory_order_relaxed);
+        return;   /* no "> " prompt while passing through */
 
     } else if (strcmp(cmd, "mpgactivate") == 0) {
         uart_bridge_mpg_activate();
@@ -339,6 +399,7 @@ static void handle_command(const char* line)
         if (strcmp(arg, "reset") == 0) {
             espnow_reset_stats();
             uart_bridge_reset_stats();
+            i2c_link_reset_stats();
             printf("  Traffic / fail counters cleared\r\n");
         } else {
             printf("  Use: stats reset\r\n");
@@ -356,6 +417,8 @@ static void shell_task(void* arg)
 {
     char line[64];
     int  pos = 0;
+    uint8_t gline[256];   /* grbl pass-through line (grblHAL max is 256) */
+    int  gpos = 0;
 
     printf("\r\nS3 bridge ready (%s). Type 'diag' or 'help'.\r\n",
            bridge_board_get()->id);
@@ -366,6 +429,29 @@ static void shell_task(void* arg)
         uint8_t byte = 0;
         if (usb_serial_jtag_read_bytes(&byte, 1, pdMS_TO_TICKS(20)) != 1) continue;
         const int ch = byte;
+
+        if (s_passthrough.load(std::memory_order_relaxed)) {
+            if (ch == kPassthroughExit) {
+                s_passthrough.store(false, std::memory_order_relaxed);
+                gpos = 0;
+                printf("\r\n[grbl pass-through off]\r\n> ");
+            } else if (host_link_is_realtime(byte)) {
+                host_link_send(&byte, 1);           /* realtime: send now */
+            } else if (ch == '\r' || ch == '\n') {
+                if (gpos == 0 && ch == '\n') continue; /* LF after CR */
+                printf("\r\n");
+                gline[gpos++] = '\n';
+                host_link_send(gline, gpos);
+                gpos = 0;
+            } else if ((ch == 127 || ch == 8) && gpos > 0) {
+                gpos--;
+                printf("\b \b");
+            } else if (ch >= 0x20 && gpos < (int)(sizeof(gline) - 1)) {
+                gline[gpos++] = byte;
+                (void)usb_serial_jtag_write_bytes(&byte, 1, pdMS_TO_TICKS(20));
+            }
+            continue;
+        }
 
         if (ch == '\r' || ch == '\n') {
             if (pos == 0) {
@@ -402,11 +488,6 @@ extern "C" void app_main()
         ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb_cfg));
     }
 
-    /* This CH343 board's application UART can stop draining while Wi-Fi is
-     * starting.  Keep background logging off so diagnostics can be requested
-     * explicitly without blocking radio/task startup. */
-    esp_log_level_set("*", ESP_LOG_NONE);
-
     /* NVS - must initialise before any component reads settings */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES ||
@@ -415,6 +496,17 @@ extern "C" void app_main()
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+
+    /* Board profile first: the log policy and host-link pins depend on it. */
+    bridge_board_init();
+
+    /* CH343 USB-UART boards: the console UART can stop draining while Wi-Fi
+     * is starting, so keep background logging off there and let diagnostics
+     * be requested explicitly. The mini1 module's UART0 is a plain header
+     * (J2), so leave its logs on. */
+    if (strcmp(bridge_board_get()->id, "mini1") != 0) {
+        esp_log_level_set("*", ESP_LOG_NONE);
+    }
 
     /* Default event loop - required by esp_wifi/esp_now */
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -425,12 +517,15 @@ extern "C" void app_main()
      * is never called before esp_now_init() has run. */
     espnow_init();
 
-    bridge_board_init();
     status_rgb_start();
     halt_gpio_init();
 
-    /* Initialise UART bridge (sets up driver + RX task) */
+    /* Host link to grblHAL. uart_bridge_init() always loads the saved
+     * LED/batch settings; it installs the UART only for the UART link. */
     uart_bridge_init();
+#if CONFIG_S3_BRIDGE_HOST_I2C
+    i2c_link_init();
+#endif
     status_rgb_mark_runtime_ready();
 
     const bool boot_self_check_ok = print_boot_self_check();
@@ -443,6 +538,6 @@ extern "C" void app_main()
         ESP_LOGE("main", "Boot self-check failed; OTA image remains pending for rollback");
     }
 
-    /* Launch interactive shell on UART0 / USB-CDC */
+    /* Launch interactive shell on USB Serial/JTAG */
     xTaskCreatePinnedToCore(shell_task, "shell", 4096, NULL, 3, NULL, 1);
 }
