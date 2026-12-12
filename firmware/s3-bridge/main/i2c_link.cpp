@@ -110,7 +110,12 @@ void i2c_link_send(const uint8_t *data, size_t len)
         if (sent < run) s_drops.fetch_add(static_cast<uint32_t>(run - sent), std::memory_order_relaxed);
         i += run;
     }
-    if (pending_locked() > 0) kpstr_set_locked(true);
+    if (pending_locked() > 0 && !s_kpstr_low.load(std::memory_order_relaxed)) {
+        /* KPSTR going low from idle: grblHAL is not reading now, so this is a
+         * safe point to drop anything an aborted read left in the TX FIFO. */
+        if (s_dev) (void)i2c_slave_reset_tx_fifo(s_dev);
+        kpstr_set_locked(true);
+    }
     xSemaphoreGive(s_lock);
 }
 
@@ -146,8 +151,9 @@ static void tx_task(void *)
         if (more) frame[0] |= I2C_LINK_HDR_MORE;
         if (halt_gpio_is_asserted()) frame[0] |= I2C_LINK_HDR_HALT;
 
-        /* Drop anything a short read left behind so frames stay aligned. */
-        (void)i2c_slave_reset_tx_fifo(s_dev);
+        /* No i2c_slave_reset_tx_fifo() here: it also resets the controller FSM,
+         * which breaks the read grblHAL is stretched in. grblHAL always reads
+         * whole frames (its probe included), so nothing is left behind. */
         uint32_t written = 0;
         if (i2c_slave_write(s_dev, frame, sizeof(frame), &written, kSlaveWriteMs) != ESP_OK ||
             written != sizeof(frame)) {
