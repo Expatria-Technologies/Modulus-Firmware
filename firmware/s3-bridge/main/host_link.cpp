@@ -78,28 +78,44 @@ void host_link_set_batch_ms(uint32_t ms)
     save_settings();
 }
 
-/* ── Activity LEDs (TX = to grblHAL, RX = from grblHAL) ─────────────────── */
+/* ── Activity LEDs ──────────────────────────────────────────────────────
+ * TX LED (mini1: LED_R, IO45): pulses on data to grblHAL, and stays lit
+ *   while data is waiting for grblHAL to collect it (I2C: KPSTR asserted).
+ * RX LED (mini1: LED_G, IO46): pulses on data from grblHAL.
+ * Both light for LED_BOOT_TEST_MS at boot so a dead LED is obvious.
+ * mini1 LEDs are active high (IO -> LED -> 1k -> GND). IO45/IO46 are
+ * strapping pins; the LED pulls them low at reset, which is their default. */
 
 static esp_timer_handle_t s_led_tx_timer = nullptr;
 static esp_timer_handle_t s_led_rx_timer = nullptr;
 static int s_led_tx = -1;
 static int s_led_rx = -1;
 static int s_led_on = 1;
+static std::atomic<bool> s_tx_hold{false};
 
-static int led_off_level(void)
+static void led_set(int pin, bool lit)
 {
-    return s_led_on ? 0 : 1;
+    if (pin < 0) return;
+    gpio_set_level(static_cast<gpio_num_t>(pin), lit ? s_led_on : !s_led_on);
+}
+
+/* Resting state after a pulse: TX stays lit while data is waiting. */
+static bool led_rest_lit(int pin)
+{
+    return pin == s_led_tx && s_led_en.load(std::memory_order_relaxed) &&
+           s_tx_hold.load(std::memory_order_relaxed);
 }
 
 static void led_off_cb(void *arg)
 {
-    gpio_set_level(static_cast<gpio_num_t>(reinterpret_cast<intptr_t>(arg)), led_off_level());
+    const int pin = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+    led_set(pin, led_rest_lit(pin));
 }
 
 static void led_pulse(int pin, esp_timer_handle_t timer)
 {
     if (pin < 0 || !timer || !s_led_en.load(std::memory_order_relaxed)) return;
-    gpio_set_level(static_cast<gpio_num_t>(pin), s_led_on);
+    led_set(pin, true);
     esp_timer_stop(timer);
     esp_timer_start_once(timer, LED_PULSE_US);
 }
@@ -131,7 +147,7 @@ static void activity_led_init(void)
     s_led_on = b->led_on;
 
     if (s_led_tx < 0 && s_led_rx < 0) {
-        ESP_LOGI(TAG, "Activity LEDs: skipped (WS2812 / no GPIO LED)");
+        ESP_LOGI(TAG, "Activity LEDs: none on this board");
         return;
     }
     if (s_led_tx < 0) s_led_tx = s_led_rx;
@@ -143,9 +159,11 @@ static void activity_led_init(void)
     io.pin_bit_mask = (1ULL << s_led_tx) | (1ULL << s_led_rx);
     io.pull_up_en   = GPIO_PULLUP_DISABLE;
     io.pull_down_en = GPIO_PULLDOWN_DISABLE;
-    gpio_config(&io);
-    gpio_set_level(static_cast<gpio_num_t>(s_led_tx), led_off_level());
-    gpio_set_level(static_cast<gpio_num_t>(s_led_rx), led_off_level());
+    if (gpio_config(&io) != ESP_OK) {
+        ESP_LOGE(TAG, "Activity LEDs: gpio_config failed for GPIO%d/%d", s_led_tx, s_led_rx);
+    }
+    led_set(s_led_tx, false);
+    led_set(s_led_rx, false);
 
     esp_timer_create_args_t args = {};
     args.callback = led_off_cb;
@@ -156,7 +174,27 @@ static void activity_led_init(void)
     args.name     = "led_rx_off";
     if (esp_timer_create(&args, &s_led_rx_timer) != ESP_OK) s_led_rx_timer = nullptr;
 
-    ESP_LOGI(TAG, "Activity LEDs: TX=GPIO%d RX=GPIO%d on=%d", s_led_tx, s_led_rx, s_led_on);
+    ESP_LOGI(TAG, "Activity LEDs: TX=GPIO%d RX=GPIO%d active-%s", s_led_tx, s_led_rx,
+             s_led_on ? "high" : "low");
+}
+
+void host_link_led_test(uint32_t ms)
+{
+    if (s_led_tx < 0 && s_led_rx < 0) return;
+    led_set(s_led_tx, true);
+    led_set(s_led_rx, true);
+    vTaskDelay(pdMS_TO_TICKS(ms));
+    led_set(s_led_tx, led_rest_lit(s_led_tx));
+    led_set(s_led_rx, false);
+}
+
+void host_link_note_waiting(bool waiting)
+{
+    s_tx_hold.store(waiting, std::memory_order_relaxed);
+    if (!s_led_en.load(std::memory_order_relaxed)) return;
+    /* Leave a running pulse alone; its timer applies the resting state. */
+    if (s_led_tx_timer && esp_timer_is_active(s_led_tx_timer)) return;
+    led_set(s_led_tx, waiting);
 }
 
 bool host_link_led_enabled(void)
@@ -167,10 +205,8 @@ bool host_link_led_enabled(void)
 void host_link_set_led_enabled(bool on)
 {
     s_led_en.store(on, std::memory_order_relaxed);
-    if (!on) {
-        if (s_led_tx >= 0) gpio_set_level(static_cast<gpio_num_t>(s_led_tx), led_off_level());
-        if (s_led_rx >= 0) gpio_set_level(static_cast<gpio_num_t>(s_led_rx), led_off_level());
-    }
+    led_set(s_led_tx, led_rest_lit(s_led_tx));
+    led_set(s_led_rx, false);
     save_settings();
 }
 
@@ -254,11 +290,11 @@ void host_link_init(void)
 {
     load_settings();
     activity_led_init();
-    /* Loads the saved UART settings either way (the Tab5 can query them);
-     * installs the UART driver only on the UART link. */
-    uart_link_init();
+    host_link_led_test(LED_BOOT_TEST_MS);
 #if CONFIG_S3_BRIDGE_HOST_I2C
     i2c_link_init();
+#else
+    uart_link_init();
 #endif
     espnow_start_inbound_worker();   /* Tab5 -> grblHAL */
     /*
@@ -281,13 +317,18 @@ bool host_link_self_check(void)
 void host_link_apply_board(void)
 {
     activity_led_init();
-    uart_link_apply_board();   /* no-op on the I2C link */
+#if !CONFIG_S3_BRIDGE_HOST_I2C
+    uart_link_apply_board();
+#endif
 }
 
 void host_link_reset_stats(void)
 {
     s_bytes_to_host.store(0, std::memory_order_relaxed);
     s_bytes_from_host.store(0, std::memory_order_relaxed);
-    uart_link_reset_stats();
+#if CONFIG_S3_BRIDGE_HOST_I2C
     i2c_link_reset_stats();
+#else
+    uart_link_reset_stats();
+#endif
 }

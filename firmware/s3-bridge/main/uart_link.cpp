@@ -30,12 +30,23 @@
 
 static const char* TAG = "uart";
 
-/* With the I2C host link the UART is never installed; the board's UART pins
- * may be the I2C pins (mini1), so nothing here may touch them. */
+#define UART_PORT_NUM            UART_NUM_1
+#define UART_DEFAULT_BAUD        115200
+#define UART_RTS_GPIO            (-1)
+#define UART_CTS_GPIO            (-1)
+#define UART_RX_BUF_SIZE         (16384)
+#define UART_TX_BUF_SIZE         (4096)
+#define UART_RX_BATCH_MAX        1470
+#define UART_TX_WAIT_MS          100
+#define UART_EVT_QUEUE_LEN       20
+
+/* NVS keys (namespace NVS_NAMESPACE) */
+#define NVS_KEY_BAUD             "uart_baud"
+#define NVS_KEY_TX_GPIO          "uart_tx"
+#define NVS_KEY_RX_GPIO          "uart_rx"
+
 #if CONFIG_S3_BRIDGE_HOST_I2C
-static constexpr bool kUartDisabled = true;
-#else
-static constexpr bool kUartDisabled = false;
+#error "uart_link.cpp is only built for the UART host link"
 #endif
 
 /* Pause must cover event wait (batch_ms) + idle coalesce (batch_ms). */
@@ -219,7 +230,6 @@ static void uart_rx_task(void* arg)
 void uart_link_send(const uint8_t* data, size_t len)
 {
     if (len == 0 || !data) return;
-    if (kUartDisabled) return;
     if (s_rx_paused.load(std::memory_order_acquire)) {
         s_uart_tx_fails.fetch_add(1, std::memory_order_relaxed);
         return;
@@ -261,7 +271,6 @@ void uart_link_send(const uint8_t* data, size_t len)
 
 bool uart_link_reinit(uint32_t baud, int tx_gpio, int rx_gpio)
 {
-    if (kUartDisabled) return false;
     s_rx_paused.store(true, std::memory_order_release);
     vTaskDelay(pdMS_TO_TICKS(kReinitPauseMs));
 
@@ -289,10 +298,6 @@ bool uart_link_reinit(uint32_t baud, int tx_gpio, int rx_gpio)
 void uart_link_init()
 {
     load_config();
-    if (kUartDisabled) {
-        /* I2C host link: saved baud/pins are kept for the Tab5, no UART. */
-        return;
-    }
     uart_install(s_baud, s_tx_gpio, s_rx_gpio);
 
     /* RX task on Core 1 — UART drain stays off Wi-Fi core 0. Priority 8
@@ -303,6 +308,7 @@ void uart_link_init()
              UART_PORT_NUM, static_cast<unsigned long>(s_baud), s_tx_gpio, s_rx_gpio);
 }
 
+int      uart_link_port()     { return UART_PORT_NUM; }
 uint32_t uart_link_baud()     { return s_baud; }
 int      uart_link_tx_gpio()  { return s_tx_gpio; }
 int      uart_link_rx_gpio()  { return s_rx_gpio; }
@@ -312,7 +318,6 @@ uint32_t uart_link_rx_overruns() { return s_rx_overruns.load(std::memory_order_r
 size_t uart_link_rx_buffered()
 {
     size_t n = 0;
-    if (kUartDisabled) return 0;
     if (uart_get_buffered_data_len(UART_PORT_NUM, &n) != ESP_OK) return 0;
     return n;
 }
@@ -332,7 +337,6 @@ void uart_link_reset_stats()
 
 void uart_link_apply_board(void)
 {
-    if (kUartDisabled) return;
     const bridge_board_t *b = bridge_board_get();
     uart_link_reinit(s_baud, b->uart_tx, b->uart_rx);
 }

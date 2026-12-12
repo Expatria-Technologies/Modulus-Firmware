@@ -55,6 +55,35 @@ extern "C" void host_link_console_tap(const uint8_t* data, size_t len)
     (void)usb_serial_jtag_write_bytes(data, len, pdMS_TO_TICKS(20));
 }
 
+#if CONFIG_S3_BRIDGE_HOST_I2C
+static vprintf_like_t s_console_vprintf = nullptr;
+
+/* ESP_LOG output: UART0 console as usual, plus the USB shell unless the
+ * `grbl` pass-through owns it. Never blocks on USB (no host attached). */
+static int log_vprintf(const char* fmt, va_list args)
+{
+    va_list copy;
+    va_copy(copy, args);
+    const int n = s_console_vprintf ? s_console_vprintf(fmt, args) : 0;
+    if (!s_passthrough.load(std::memory_order_relaxed)) {
+        char line[160];
+        const int len = vsnprintf(line, sizeof(line), fmt, copy);
+        if (len > 0) {
+            size_t end = static_cast<size_t>(len) < sizeof(line) ? static_cast<size_t>(len)
+                                                                   : sizeof(line) - 1;
+            if (end > 0 && line[end - 1] == '\n') {
+                (void)usb_serial_jtag_write_bytes(line, end - 1, 0);
+                (void)usb_serial_jtag_write_bytes("\r\n", 2, 0);
+            } else {
+                (void)usb_serial_jtag_write_bytes(line, end, 0);
+            }
+        }
+    }
+    va_end(copy);
+    return n;
+}
+#endif
+
 static bool print_boot_self_check()
 {
     bool espnow_ok = espnow_self_check();
@@ -127,7 +156,7 @@ static void print_link_health()
 static void print_status()
 {
     const bridge_board_t *b = bridge_board_get();
-    printf("\r\n=== S3 ESP-NOW <-> %s Bridge ===\r\n", host_link_name());
+    printf("\r\n=== Modulus S3 bridge: ESP-NOW <-> %s <-> grblHAL ===\r\n", host_link_name());
     printf("  Board            : %s  [%s]  %s\r\n", b->id, b->vendor, b->name);
     print_link_health();
     printf("  ESP-NOW channel  : %d\r\n",    espnow_get_channel());
@@ -144,22 +173,23 @@ static void print_status()
     printf("  Drops / bad frms : %lu / %lu\r\n",
            (unsigned long)i2c_link_drops(), (unsigned long)i2c_link_bad_frames());
 #else
-    printf("  Host link        : UART%d\r\n", UART_PORT_NUM);
+    printf("  Host link        : UART%d\r\n", uart_link_port());
     printf("  UART baud        : %lu\r\n",   (unsigned long)uart_link_baud());
     printf("  UART TX/RX GPIO  : %d / %d\r\n", uart_link_tx_gpio(), uart_link_rx_gpio());
 #endif
     printf("  Batch trigger    : %lu ms (grblHAL -> Tab5 idle coalesce)\r\n",
            (unsigned long)host_link_batch_ms());
     if (b->led_tx < 0) {
-        printf("  Activity LEDs    : n/a (WS2812 not GPIO-driven)\r\n");
+        printf("  Activity LEDs    : n/a (no GPIO LED on this board)\r\n");
     } else {
-        printf("  Activity LEDs    : %s\r\n", host_link_led_enabled() ? "on" : "off");
+        printf("  Activity LEDs    : %s\r\n",
+               host_link_led_enabled() ? "on" : "off (type 'led on')");
         if (b->led_tx == b->led_rx) {
-            printf("  User LED         : GPIO%d (%s)\r\n", b->led_tx,
+            printf("  Activity LED     : GPIO%d (%s)\r\n", b->led_tx,
                    b->led_on ? "active high" : "active low");
         } else {
-            printf("  LED TX           : GPIO%d\r\n", b->led_tx);
-            printf("  LED RX           : GPIO%d\r\n", b->led_rx);
+            printf("  LED to grblHAL   : GPIO%d (lit while data waits)\r\n", b->led_tx);
+            printf("  LED from grblHAL : GPIO%d\r\n", b->led_rx);
         }
     }
     printf("  HALT_host        : GPIO%d (%s)\r\n", halt_gpio_pin(),
@@ -179,15 +209,15 @@ static void print_help()
            bridge_board_get()->uart_tx);
     printf("  rxgpio <n>                   - UART link RX GPIO (board default %d)\r\n",
            bridge_board_get()->uart_rx);
+    printf("  board                        - list boards (grouped by vendor)\r\n");
+    printf("  board <id>                   - set pinout (saved)\r\n");
 #endif
-    printf("  board                         - list boards (grouped by vendor)\r\n");
-    printf("  board <id>                    - set pinout (saved)\r\n");
     printf("  grbl                         - talk to grblHAL from this console (Ctrl-] exits)\r\n");
     printf("  ping                         - %s link test: send ? to grblHAL (not ESP-NOW)\r\n",
            host_link_name());
     printf("  mpgactivate                  - send 0x8B MPG mode toggle to grblHAL\r\n");
     printf("  batchms <1-20>               - grblHAL->ESP-NOW idle coalesce (ms)\r\n");
-    printf("  led on|off                   - activity LED pulses\r\n");
+    printf("  led on|off|test              - activity LEDs (test: both on for 2 s)\r\n");
     printf("  stats reset                  - clear traffic / fail counters\r\n");
     printf("  status                       - config, counters, link health\r\n");
     printf("  diag                         - copyable build/crash/link diagnostics\r\n");
@@ -308,12 +338,9 @@ static void handle_command(const char* line)
             espnow_log_print();
         }
 
+#if !CONFIG_S3_BRIDGE_HOST_I2C
     } else if (strcmp(cmd, "baud") == 0 || strcmp(cmd, "txgpio") == 0 ||
                strcmp(cmd, "rxgpio") == 0) {
-#if CONFIG_S3_BRIDGE_HOST_I2C
-        printf("  '%s' is a UART link setting; this build uses the I2C link\r\n", cmd);
-        return;
-#else
         uint32_t baud = uart_link_baud();
         int tx = uart_link_tx_gpio();
         int rx = uart_link_rx_gpio();
@@ -336,7 +363,6 @@ static void handle_command(const char* line)
             return;
         }
         printf("  UART link: %lu baud, TX=GPIO%d RX=GPIO%d\r\n", (unsigned long)baud, tx, rx);
-#endif
 
     } else if (strcmp(cmd, "board") == 0) {
         if (arg[0] == '\0') {
@@ -349,6 +375,7 @@ static void handle_command(const char* line)
             }
         }
 
+#endif
     } else if (strcmp(cmd, "ping") == 0) {
         /* Host link only - does not exercise Tab5 / ESP-NOW */
         const uint8_t probe = '?';
@@ -395,8 +422,11 @@ static void handle_command(const char* line)
         } else if (strcmp(arg, "off") == 0) {
             host_link_set_led_enabled(false);
             printf("  Activity LEDs off\r\n");
+        } else if (strcmp(arg, "test") == 0) {
+            printf("  Both activity LEDs on for 2 s\r\n");
+            host_link_led_test(2000);
         } else {
-            printf("  Error: use 'led on' or 'led off'\r\n");
+            printf("  Error: use 'led on', 'led off' or 'led test'\r\n");
             return;
         }
 
@@ -424,8 +454,8 @@ static void shell_task(void* arg)
     uint8_t gline[256];   /* grbl pass-through line (grblHAL max is 256) */
     int  gpos = 0;
 
-    printf("\r\nS3 bridge ready (%s). Type 'diag' or 'help'.\r\n",
-           bridge_board_get()->id);
+    printf("\r\nModulus S3 bridge ready (%s, %s link to grblHAL). Type 'status' or 'help'.\r\n",
+           bridge_board_get()->id, host_link_name());
     printf("> ");
     fflush(stdout);
 
@@ -504,13 +534,15 @@ extern "C" void app_main()
     /* Board profile first: the log policy and host-link pins depend on it. */
     bridge_board_init();
 
-    /* CH343 USB-serial boards: the console UART can stop draining while Wi-Fi
-     * is starting, so keep background logging off there and let diagnostics
-     * be requested explicitly. The mini1 module's UART0 is a plain header
-     * (J2), so leave its logs on. */
-    if (strcmp(bridge_board_get()->id, "mini1") != 0) {
-        esp_log_level_set("*", ESP_LOG_NONE);
-    }
+#if CONFIG_S3_BRIDGE_HOST_I2C
+    /* mini1: the IDF console is UART0 on the J2 programming header. Mirror
+     * log lines to the native USB port too, which is where the shell is. */
+    s_console_vprintf = esp_log_set_vprintf(log_vprintf);
+#else
+    /* Other boards: a CH343 USB-serial console can stop draining while Wi-Fi
+     * starts, so background logging is off; use `diag` / `trace` instead. */
+    esp_log_level_set("*", ESP_LOG_NONE);
+#endif
 
     /* Default event loop - required by esp_wifi/esp_now */
     ESP_ERROR_CHECK(esp_event_loop_create_default());

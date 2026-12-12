@@ -1,5 +1,7 @@
 #pragma once
 
+#include "sdkconfig.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -8,7 +10,7 @@ typedef struct {
     const char *id;
     const char *vendor;
     const char *name;
-    int uart_tx;
+    int uart_tx;  /* UART link to grblHAL, -1 if not used */
     int uart_rx;
     int led_tx;
     int led_rx;
@@ -22,8 +24,10 @@ typedef struct {
 
 void bridge_board_init(void);
 const bridge_board_t *bridge_board_get(void);
+#if !CONFIG_S3_BRIDGE_HOST_I2C
 int bridge_board_set(const char *id); /* 0 ok, -1 unknown */
 void bridge_board_print_list(void);
+#endif
 
 #ifdef __cplusplus
 }

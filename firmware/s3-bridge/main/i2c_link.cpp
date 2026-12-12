@@ -19,6 +19,10 @@
 #include "halt_gpio.h"
 #include "sdkconfig.h"
 
+#if !CONFIG_S3_BRIDGE_HOST_I2C
+#error "i2c_link.cpp is only built for the I2C host link"
+#endif
+
 #include <atomic>
 #include <cstring>
 
@@ -73,8 +77,9 @@ static std::atomic<uint32_t> s_rx_q_drops{0};
 /* Caller holds s_lock. */
 static void kpstr_set_locked(bool assert)
 {
-    s_kpstr_low.store(assert, std::memory_order_relaxed);
+    const bool was = s_kpstr_low.exchange(assert, std::memory_order_relaxed);
     if (s_kpstr >= 0) gpio_set_level(static_cast<gpio_num_t>(s_kpstr), assert ? 0 : 1);
+    if (was != assert) host_link_note_waiting(assert);
 }
 
 /* Caller holds s_lock. */
