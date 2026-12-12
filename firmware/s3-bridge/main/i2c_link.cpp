@@ -67,6 +67,10 @@ static int s_kpstr = -1;
 static std::atomic<bool> s_kpstr_low{false};
 
 static std::atomic<uint32_t> s_frames_read{0};
+static std::atomic<bool>     s_repeat{false};    /* grblHAL asked for the last frame again */
+static uint8_t               s_last_frame[I2C_LINK_FRAME_SIZE];
+static bool                  s_have_last = false;
+static uint8_t               s_seq = 0;
 static std::atomic<uint32_t> s_frames_written{0};
 static std::atomic<uint32_t> s_drops{0};
 static std::atomic<uint32_t> s_bad_frames{0};
@@ -134,9 +138,28 @@ static void tx_task(void *)
         /* grblHAL is stretched while we are here, so keep this path short. */
         if (ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 0) continue;
 
-        memset(frame, 0, sizeof(frame));
         size_t n = 0;
         bool more = false;
+
+        if (s_repeat.exchange(false) && s_have_last) {
+            /* grblHAL's last read failed: send that frame again, same SEQ and data,
+             * MORE updated. grblHAL discards it if it did get it after all. */
+            memcpy(frame, s_last_frame, sizeof(frame));
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            more = pending_locked() > 0;
+            if (!more) kpstr_set_locked(false);
+            xSemaphoreGive(s_lock);
+            frame[0] = static_cast<uint8_t>((frame[0] & ~I2C_LINK_HDR_MORE) | (more ? I2C_LINK_HDR_MORE : 0));
+            uint32_t written = 0;
+            if (i2c_slave_write(s_dev, frame, sizeof(frame), &written, kSlaveWriteMs) != ESP_OK ||
+                written != sizeof(frame)) {
+                ESP_LOGW(TAG, "slave write %u/%u", (unsigned)written, (unsigned)sizeof(frame));
+            }
+            s_frames_read.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+
+        memset(frame, 0, sizeof(frame));
 
         xSemaphoreTake(s_lock, portMAX_DELAY);
         n = xStreamBufferReceive(s_rt, frame + 1, I2C_LINK_MAX_DATA, 0);
@@ -150,6 +173,10 @@ static void tx_task(void *)
         frame[0] = static_cast<uint8_t>(n & I2C_LINK_HDR_COUNT);
         if (more) frame[0] |= I2C_LINK_HDR_MORE;
         if (halt_gpio_is_asserted()) frame[0] |= I2C_LINK_HDR_HALT;
+        s_seq ^= I2C_LINK_HDR_SEQ;
+        frame[0] |= s_seq;
+        memcpy(s_last_frame, frame, sizeof(frame));
+        s_have_last = true;
 
         /* No i2c_slave_reset_tx_fifo() here: it also resets the controller FSM,
          * which breaks the read grblHAL is stretched in. grblHAL always reads
@@ -169,6 +196,11 @@ static void tx_task(void *)
 
 static IRAM_ATTR bool on_receive(i2c_slave_dev_handle_t, const i2c_slave_rx_done_event_data_t *evt, void *)
 {
+    if (evt->length == 1 && evt->buffer[0] == 0) {   /* repeat request, see i2c_link.h */
+        s_repeat.store(true, std::memory_order_relaxed);
+        return false;
+    }
+
     rx_frame_t f;
     const uint32_t len = evt->length > I2C_LINK_FRAME_SIZE ? I2C_LINK_FRAME_SIZE : evt->length;
     f.len = static_cast<uint8_t>(len);

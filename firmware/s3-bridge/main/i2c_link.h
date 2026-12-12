@@ -2,9 +2,13 @@
  * I2C link to grblHAL — the bridge is an I2C device, grblHAL is the host.
  *
  * Module -> grblHAL: bytes are queued here and KPSTR is pulled low. grblHAL
- *   reads 32-byte frames: [hdr][31 data], hdr bits 0-5 = COUNT, bit 6 = HALT
- *   (always 0 for now: HALT is not driven on the I2C link), bit 7 = MORE data waiting. Realtime bytes go ahead of line data.
+ *   reads 32-byte frames: [hdr][31 data], hdr bits 0-4 = COUNT, bit 5 = SEQ
+ *   (toggled for every new frame), bit 6 = HALT (always 0 for now: HALT is not
+ *   driven on the I2C link), bit 7 = MORE data waiting. Realtime bytes go ahead
+ *   of line data.
  * grblHAL -> module: grblHAL writes [COUNT][data...], COUNT 1-31.
+ *   A single byte [0] (COUNT 0) is a repeat request, sent by grblHAL after a
+ *   failed read: the next read returns the last frame again (same SEQ).
  *
  * Must match the grblHAL I2C stream plugin; see the wire-protocol spec.
  */
@@ -20,7 +24,8 @@ extern "C" {
 
 #define I2C_LINK_FRAME_SIZE   32
 #define I2C_LINK_MAX_DATA     31
-#define I2C_LINK_HDR_COUNT    0x3F
+#define I2C_LINK_HDR_COUNT    0x1F
+#define I2C_LINK_HDR_SEQ      0x20
 #define I2C_LINK_HDR_HALT     0x40
 #define I2C_LINK_HDR_MORE     0x80
 
