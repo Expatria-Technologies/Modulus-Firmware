@@ -64,57 +64,9 @@ static std::atomic<bool> s_kpstr_low{false};
 
 static std::atomic<uint32_t> s_frames_read{0};
 static std::atomic<uint32_t> s_frames_written{0};
-static std::atomic<uint32_t> s_bytes_to_host{0};
-static std::atomic<uint32_t> s_bytes_from_host{0};
 static std::atomic<uint32_t> s_drops{0};
 static std::atomic<uint32_t> s_bad_frames{0};
 static std::atomic<uint32_t> s_rx_q_drops{0};
-
-/* ── Activity LEDs (TX = to grblHAL, RX = from grblHAL) ─────────────────── */
-
-static esp_timer_handle_t s_led_tx_timer = nullptr;
-static esp_timer_handle_t s_led_rx_timer = nullptr;
-static int s_led_tx = -1;
-static int s_led_rx = -1;
-static int s_led_on = 1;
-
-static void led_off_cb(void *arg)
-{
-    gpio_set_level(static_cast<gpio_num_t>(reinterpret_cast<intptr_t>(arg)), s_led_on ? 0 : 1);
-}
-
-static void led_init(void)
-{
-    const bridge_board_t *b = bridge_board_get();
-    s_led_tx = b->led_tx >= 0 ? b->led_tx : b->led_rx;
-    s_led_rx = b->led_rx >= 0 ? b->led_rx : b->led_tx;
-    s_led_on = b->led_on;
-    if (s_led_tx < 0) return;
-
-    gpio_config_t io = {};
-    io.mode = GPIO_MODE_OUTPUT;
-    io.pin_bit_mask = (1ULL << s_led_tx) | (1ULL << s_led_rx);
-    gpio_config(&io);
-    gpio_set_level(static_cast<gpio_num_t>(s_led_tx), s_led_on ? 0 : 1);
-    gpio_set_level(static_cast<gpio_num_t>(s_led_rx), s_led_on ? 0 : 1);
-
-    esp_timer_create_args_t args = {};
-    args.callback = led_off_cb;
-    args.arg = reinterpret_cast<void *>(static_cast<intptr_t>(s_led_tx));
-    args.name = "i2c_led_tx";
-    esp_timer_create(&args, &s_led_tx_timer);
-    args.arg = reinterpret_cast<void *>(static_cast<intptr_t>(s_led_rx));
-    args.name = "i2c_led_rx";
-    esp_timer_create(&args, &s_led_rx_timer);
-}
-
-static void led_pulse(int pin, esp_timer_handle_t timer)
-{
-    if (pin < 0 || !timer || !uart_bridge_led_enabled()) return;
-    gpio_set_level(static_cast<gpio_num_t>(pin), s_led_on);
-    esp_timer_stop(timer);
-    esp_timer_start_once(timer, LED_PULSE_US);
-}
 
 /* ── KPSTR ───────────────────────────────────────────────────────────────── */
 
@@ -198,10 +150,7 @@ static void tx_task(void *)
         }
 
         s_frames_read.fetch_add(1, std::memory_order_relaxed);
-        if (n > 0) {
-            s_bytes_to_host.fetch_add(static_cast<uint32_t>(n), std::memory_order_relaxed);
-            led_pulse(s_led_tx, s_led_tx_timer);
-        }
+        host_link_note_to_host(n);
     }
 }
 
@@ -229,7 +178,7 @@ static void rx_task(void *)
 
     for (;;) {
         espnow_flush_pending_ack();
-        const TickType_t wait = have ? pdMS_TO_TICKS(uart_bridge_batch_ms()) : pdMS_TO_TICKS(20);
+        const TickType_t wait = have ? pdMS_TO_TICKS(host_link_batch_ms()) : pdMS_TO_TICKS(20);
         if (xQueueReceive(s_rx_q, &f, wait ? wait : 1) == pdTRUE) {
             const uint8_t count = f.len ? f.data[0] : 0;
             if (f.len < 2 || count == 0 || count > I2C_LINK_MAX_DATA || count + 1u > f.len) {
@@ -237,9 +186,7 @@ static void rx_task(void *)
                 continue;
             }
             s_frames_written.fetch_add(1, std::memory_order_relaxed);
-            s_bytes_from_host.fetch_add(count, std::memory_order_relaxed);
-            led_pulse(s_led_rx, s_led_rx_timer);
-            host_link_console_tap(f.data + 1, count);
+            host_link_note_from_host(f.data + 1, count);
 
             if (have + count > sizeof(batch)) {
                 (void)espnow_queue_to_tab5(batch, have);
@@ -274,9 +221,6 @@ void i2c_link_init(void)
         ESP_LOGE(TAG, "out of memory");
         return;
     }
-
-    led_init();
-    espnow_start_inbound_worker();
 
     if (s_sda < 0 || s_scl < 0 || s_kpstr < 0) {
         ESP_LOGE(TAG, "board %s has no I2C/KPSTR pins; I2C link disabled", b->id);
@@ -331,8 +275,6 @@ void i2c_link_reset_stats(void)
 {
     s_frames_read.store(0, std::memory_order_relaxed);
     s_frames_written.store(0, std::memory_order_relaxed);
-    s_bytes_to_host.store(0, std::memory_order_relaxed);
-    s_bytes_from_host.store(0, std::memory_order_relaxed);
     s_drops.store(0, std::memory_order_relaxed);
     s_bad_frames.store(0, std::memory_order_relaxed);
     s_rx_q_drops.store(0, std::memory_order_relaxed);
@@ -345,8 +287,6 @@ int      i2c_link_kpstr_gpio(void)     { return s_kpstr; }
 bool     i2c_link_kpstr_asserted(void) { return s_kpstr_low.load(std::memory_order_relaxed); }
 uint32_t i2c_link_frames_read(void)    { return s_frames_read.load(std::memory_order_relaxed); }
 uint32_t i2c_link_frames_written(void) { return s_frames_written.load(std::memory_order_relaxed); }
-uint32_t i2c_link_bytes_to_host(void)  { return s_bytes_to_host.load(std::memory_order_relaxed); }
-uint32_t i2c_link_bytes_from_host(void){ return s_bytes_from_host.load(std::memory_order_relaxed); }
 uint32_t i2c_link_drops(void)          { return s_drops.load(std::memory_order_relaxed); }
 uint32_t i2c_link_bad_frames(void)
 {

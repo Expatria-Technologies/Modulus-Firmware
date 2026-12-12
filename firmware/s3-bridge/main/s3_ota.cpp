@@ -1,7 +1,7 @@
 #include "s3_ota.h"
 #include "s3_ota_protocol.h"
 #include "bridge_board.h"
-#include "uart_bridge.h"
+#include "host_link.h"
 
 #include <cstdio>
 #include <cstring>
@@ -123,9 +123,9 @@ static void send_reply(const uint8_t mac[6], const mod_s3_ota_packet_t *request,
     const esp_app_desc_t *desc = esp_app_get_description();
     if (desc) snprintf(reply.app_version, sizeof(reply.app_version), "%s", desc->version);
     reply.capabilities = MOD_S3_CAP_UART_CONFIG | MOD_S3_CAP_UART_TEST;
-    reply.uart_tx_gpio = (int8_t)uart_bridge_tx_gpio();
-    reply.uart_rx_gpio = (int8_t)uart_bridge_rx_gpio();
-    reply.uart_baud = uart_bridge_baud();
+    reply.uart_tx_gpio = (int8_t)uart_link_tx_gpio();
+    reply.uart_rx_gpio = (int8_t)uart_link_rx_gpio();
+    reply.uart_baud = uart_link_baud();
     reply.uart_test_result = test_result;
     packet.payload_len = offsetof(mod_s3_ota_reply_t, board_profile_id);
     if (request->type == MOD_S3_CTRL_GET_UART || request->type == MOD_S3_CTRL_SET_UART) {
@@ -260,12 +260,12 @@ static void ota_worker(void *)
                 status = MOD_S3_OTA_BAD_CONFIG;
                 break;
             }
-            if (!uart_bridge_reinit(cfg.baud, cfg.tx_gpio, cfg.rx_gpio))
+            if (!uart_link_reinit(cfg.baud, cfg.tx_gpio, cfg.rx_gpio))
                 status = MOD_S3_OTA_NVS_ERROR;
             break;
         }
         case MOD_S3_CTRL_TEST_UART:
-            test_result = static_cast<mod_s3_uart_test_result_t>(uart_bridge_test_grbl(1500));
+            test_result = static_cast<mod_s3_uart_test_result_t>(host_link_test_grbl(1500));
             break;
         default:
             status = MOD_S3_OTA_BAD_PACKET;
@@ -291,7 +291,7 @@ bool s3_ota_try_handle(const uint8_t src_mac[6], const uint8_t *data, size_t len
     if (packet->magic != MOD_S3_OTA_MAGIC) return false;
     if (packet->version != MOD_S3_OTA_VERSION || packet->payload_len > MOD_S3_OTA_DATA_MAX ||
         len != MOD_S3_OTA_HEADER_SIZE + packet->payload_len) {
-        return true; /* OTA magic: consume malformed control traffic, never forward to CNC UART. */
+        return true; /* OTA magic: consume malformed control traffic, never forward to grblHAL. */
     }
     ota_queue_item_t item = {};
     memcpy(item.mac, src_mac, 6);

@@ -41,8 +41,6 @@ bool     i2c_link_kpstr_asserted(void);
 size_t   i2c_link_pending(void);        /* bytes waiting for grblHAL to read */
 uint32_t i2c_link_frames_read(void);    /* frames grblHAL has read */
 uint32_t i2c_link_frames_written(void); /* frames grblHAL has written */
-uint32_t i2c_link_bytes_to_host(void);
-uint32_t i2c_link_bytes_from_host(void);
 uint32_t i2c_link_drops(void);          /* bytes dropped: queue full */
 uint32_t i2c_link_bad_frames(void);     /* malformed writes from grblHAL */
 

@@ -5,7 +5,7 @@ menu "Modulus S3 bridge board"
         default S3_BRIDGE_BOARD_MINI1
         help
             Pin map when NVS has no saved `board` key. USB shell `board` lists
-            all profiles; `board <id>` remaps UART/LED/HALT on ESP32-S3.
+            all profiles; `board <id>` remaps host link/LED/HALT pins on ESP32-S3.
 
         config S3_BRIDGE_BOARD_MINI1
             bool "ESP32-S3-MINI-1 (handwheel / I2C_ESP32_Module)"

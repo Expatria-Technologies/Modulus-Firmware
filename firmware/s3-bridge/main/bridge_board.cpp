@@ -2,7 +2,7 @@
 #include "bridge_config.h"
 #include "bridge_nvs.h"
 #include "halt_gpio.h"
-#include "uart_bridge.h"
+#include "host_link.h"
 #include "sdkconfig.h"
 
 #include <cstdio>
@@ -14,7 +14,8 @@ static const char *TAG = "board";
 
 /* Pin order: UART TX, RX, LED TX, LED RX, LED active-high, HALT, RGB,
  * I2C SDA, I2C SCL, KPSTR (-1 = not wired).
- * UART1 to grblHAL. Shell is USB Serial/JTAG. Avoid GPIO33-37 on octal-PSRAM S3. */
+ * UART pins are used by the UART host link, SDA/SCL/KPSTR by the I2C host
+ * link. Shell is USB Serial/JTAG. Avoid GPIO33-37 on octal-PSRAM S3. */
 static const bridge_board_t kBoards[] = {
     /* Expatria handwheel module: red/green LEDs on IO45/IO46, no WS2812. */
     { "mini1", "Modulus", "ESP32-S3-MINI-1 handwheel", 8, 9, 45, 46, 1, 37, -1, 8, 9, 38 },
@@ -104,8 +105,17 @@ void bridge_board_print_list(void)
             printf("  -- %s --\r\n", vend);
         }
         printf("    %s%-14s  %s\r\n", i == s_idx ? "*" : " ", b->id, b->name);
+#if CONFIG_S3_BRIDGE_HOST_I2C
+        if (b->i2c_sda >= 0) {
+            printf("                   SDA=GPIO%-2d SCL=GPIO%-2d KPSTR=GPIO%-2d HALT=GPIO%-2d ",
+                   b->i2c_sda, b->i2c_scl, b->kpstr, b->halt);
+        } else {
+            printf("                   (no I2C link pins) HALT=GPIO%-2d ", b->halt);
+        }
+#else
         printf("                   TX=GPIO%-2d RX=GPIO%-2d HALT=GPIO%-2d ",
                b->uart_tx, b->uart_rx, b->halt);
+#endif
         if (b->led_tx < 0) {
             printf("LED=n/a\r\n");
         } else {
@@ -123,11 +133,16 @@ int bridge_board_set(const char *id)
         s_idx = i;
         save_id();
         halt_gpio_rebind(kBoards[s_idx].halt);
-        uart_bridge_apply_board();
+        host_link_apply_board();
+        const bridge_board_t *b = &kBoards[s_idx];
+#if CONFIG_S3_BRIDGE_HOST_I2C
+        printf("  Board %s (%s) — I2C SDA=GPIO%d SCL=GPIO%d KPSTR=GPIO%d  HALT=GPIO%d\r\n",
+               b->id, b->name, b->i2c_sda, b->i2c_scl, b->kpstr, b->halt);
+        printf("  Reboot to move the I2C link to the new pins.\r\n");
+#else
         printf("  Board %s (%s) — UART TX=GPIO%d RX=GPIO%d  HALT=GPIO%d\r\n",
-               kBoards[s_idx].id, kBoards[s_idx].name,
-               kBoards[s_idx].uart_tx, kBoards[s_idx].uart_rx,
-               kBoards[s_idx].halt);
+               b->id, b->name, b->uart_tx, b->uart_rx, b->halt);
+#endif
         return 0;
     }
     return -1;

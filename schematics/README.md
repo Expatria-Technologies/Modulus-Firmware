@@ -63,10 +63,10 @@ Pendant E-Stop is convenience only — machine mushroom is primary.
 ## 2. ESP32-S3 cabinet bridge → grblHAL
 
 ```
-Tab5 P4 ──SDIO2──► C6 (ESP-NOW) ──air──► S3 bridge ──UART1──► Flexi-HAL
+Tab5 P4 ──SDIO2──► C6 (ESP-NOW) ──air──► S3 bridge ──I2C or UART1──► Flexi-HAL
 ```
 
-Board: ESP32-S3-MINI-1 on I2C_ESP32_Module / handwheel interface (pads SDA_host / SCL_host = UART). **3.3 V** logic — no level shifter. Cross TX↔RX.
+Board: ESP32-S3-MINI-1 on I2C_ESP32_Module / handwheel interface (pads SDA_host / SCL_host carry I2C, or UART on the UART link). **3.3 V** logic — no level shifter.
 
 ### S3 ↔ grblHAL I2C (mini1 default)
 
@@ -94,7 +94,8 @@ Choose the UART link in menuconfig to keep using the wiring below.
 | **GPIO9** | RX (SCL_host) | **PC6** USART6_TX | HAL → S3 (status / DRO) |
 | GND | GND | GND | Common |
 
-- Port: **UART1** (UART0 = USB shell)
+- Port: **UART1** (the shell is on USB Serial/JTAG)
+- In I2C builds `baud` / `txgpio` / `rxgpio` are refused, since they only apply to the UART link.
 - Default baud: **921600** (shell: `baud`, `txgpio`, `rxgpio`; NVS may hold an older rate)
 
 ### HALT_host
@@ -109,8 +110,8 @@ Driven by Tab5 `MOD_HALT1` / `MOD_HALT0` over ESP-NOW.
 
 | GPIO | Silk | Meaning |
 |------|------|---------|
-| **45** | LED_R / D3 | Pulse on TX (S3 → HAL) |
-| **46** | LED_G / D2 | Pulse on RX (HAL → S3) |
+| **45** | LED_R / D3 | Pulse on data to grblHAL (either link) |
+| **46** | LED_G / D2 | Pulse on data from grblHAL (either link) |
 
 ### ESP-NOW (no copper to Tab5)
 

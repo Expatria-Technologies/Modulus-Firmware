@@ -1,4 +1,4 @@
-# ESP32-S3 ESP-NOW → UART bridge for grblHAL
+# ESP32-S3 ESP-NOW → grblHAL bridge (UART or I2C host link)
 CONFIG_IDF_TARGET="esp32s3"
 
 # Field build — perf + minimal log noise (boot MAC via printf in espnow_link)
