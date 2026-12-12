@@ -277,7 +277,7 @@ host_link_test_result_t host_link_test_grbl(uint32_t timeout_ms)
     return HOST_LINK_TEST_NO_RESPONSE;
 }
 
-void host_link_mpg_activate(void)
+void host_link_mpg_toggle(void)
 {
     static const uint8_t mpg_toggle = 0x8B;
     host_link_send(&mpg_toggle, 1);

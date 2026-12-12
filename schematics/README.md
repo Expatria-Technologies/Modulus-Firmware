@@ -109,7 +109,9 @@ The shell is on the module's native USB port (USB Serial/JTAG). Log lines also a
 
 - `status`: link health, I2C address/pins, KPSTR, frame and byte counters, LEDs, HALT
 - `ping`: send `?` to grblHAL over I2C and report whether it answered
-- `grbl`: pass-through to grblHAL. Lines are sent on Enter, `? ! ~` and Ctrl-X are sent immediately, and **Ctrl-]** returns to the shell
+- `grbl`: pass-through to grblHAL. Lines are sent on Enter, `? ! ~` and Ctrl-X are sent immediately. Type `exit` (or press **Ctrl-]**) to return to the shell
+- `mpg`: send 0x8B to toggle grblHAL MPG mode (this link takes or gives back control; grblHAL only switches while Idle with no job running)
+- With MPG mode off, grblHAL still accepts realtime characters, `$` commands (including `$J=` jogging) and `?` from this link, but refuses plain G-code
 - `diag`: build, crash and link diagnostics to copy into a bug report
 
 ### ESP-NOW (no copper to Tab5)

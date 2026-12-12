@@ -61,8 +61,8 @@ bool     host_link_self_check(void);
 void     host_link_apply_board(void);
 void     host_link_reset_stats(void);
 
-/* Send 0x8B (MPG mode toggle) to grblHAL. */
-void     host_link_mpg_activate(void);
+/* Send 0x8B to grblHAL: toggles MPG mode (switches only while Idle). */
+void     host_link_mpg_toggle(void);
 
 /* Values match mod_s3_uart_test_result_t in bridge_protocol.h (Tab5 wire). */
 typedef enum {

@@ -24,6 +24,7 @@
 #include <freertos/task.h>
 #include <cstdio>
 #include <cstring>
+#include <strings.h>
 #include <cstdlib>
 #include <cstdarg>
 #include <atomic>
@@ -212,10 +213,10 @@ static void print_help()
     printf("  board                        - list boards (grouped by vendor)\r\n");
     printf("  board <id>                   - set pinout (saved)\r\n");
 #endif
-    printf("  grbl                         - talk to grblHAL from this console (Ctrl-] exits)\r\n");
+    printf("  grbl                         - talk to grblHAL from this console ('exit' or Ctrl-] leaves)\r\n");
     printf("  ping                         - %s link test: send ? to grblHAL (not ESP-NOW)\r\n",
            host_link_name());
-    printf("  mpgactivate                  - send 0x8B MPG mode toggle to grblHAL\r\n");
+    printf("  mpg                          - send 0x8B: toggle grblHAL MPG mode\r\n");
     printf("  batchms <1-20>               - grblHAL->ESP-NOW idle coalesce (ms)\r\n");
     printf("  led on|off|test              - activity LEDs (test: both on for 2 s)\r\n");
     printf("  stats reset                  - clear traffic / fail counters\r\n");
@@ -398,13 +399,13 @@ static void handle_command(const char* line)
 
     } else if (strcmp(cmd, "grbl") == 0) {
         printf("  grblHAL pass-through over %s. Lines are sent on Enter;\r\n", host_link_name());
-        printf("  ? ! ~ and Ctrl-X go immediately. Ctrl-] returns to this shell.\r\n");
+        printf("  ? ! ~ and Ctrl-X go immediately. Type 'exit' (or Ctrl-]) to return here.\r\n");
         s_passthrough.store(true, std::memory_order_relaxed);
         return;   /* no "> " prompt while passing through */
 
-    } else if (strcmp(cmd, "mpgactivate") == 0) {
-        host_link_mpg_activate();
-        printf("  Sent 0x8B - MPG mode toggle (controller must be IDLE/ALARM/ESTOP)\r\n");
+    } else if (strcmp(cmd, "mpg") == 0) {
+        host_link_mpg_toggle();
+        printf("  Sent 0x8B - MPG mode toggle (grblHAL switches only while Idle)\r\n");
 
     } else if (strcmp(cmd, "batchms") == 0) {
         int ms = atoi(arg);
@@ -447,6 +448,15 @@ static void handle_command(const char* line)
     fflush(stdout);
 }
 
+/* `exit` alone on a line (any case, surrounding spaces ignored). */
+static bool is_exit_line(const uint8_t* line, int len)
+{
+    while (len > 0 && line[len - 1] == ' ') len--;
+    int i = 0;
+    while (i < len && line[i] == ' ') i++;
+    return len - i == 4 && strncasecmp(reinterpret_cast<const char*>(line + i), "exit", 4) == 0;
+}
+
 static void shell_task(void* arg)
 {
     char line[64];
@@ -474,6 +484,12 @@ static void shell_task(void* arg)
             } else if (ch == '\r' || ch == '\n') {
                 if (gpos == 0 && ch == '\n') continue; /* LF after CR */
                 printf("\r\n");
+                if (is_exit_line(gline, gpos)) {    /* grblHAL has no `exit` */
+                    s_passthrough.store(false, std::memory_order_relaxed);
+                    gpos = 0;
+                    printf("[grbl pass-through off]\r\n> ");
+                    continue;
+                }
                 gline[gpos++] = '\n';
                 host_link_send(gline, gpos);
                 gpos = 0;
