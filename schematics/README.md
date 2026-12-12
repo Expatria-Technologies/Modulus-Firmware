@@ -82,7 +82,7 @@ Board: ESP32-S3-MINI-1 on I2C_ESP32_Module / handwheel interface (pads SDA_host 
 - Address: **0x4A** (Kconfig `S3_BRIDGE_I2C_ADDR`)
 - Frames: grblHAL reads 32 bytes, `[hdr][31 data]` (hdr bits 0-5 = count, bit 6 = HALT, bit 7 = more). grblHAL writes `[count][data]`, count 1-31.
 - HALT_host is left released in I2C builds; the pendant stops the machine with a grblHAL realtime character instead.
-- USB shell `grbl` opens a pass-through to grblHAL. Lines are sent on Enter, `? ! ~` and Ctrl-X are sent immediately, and **Ctrl-]** returns to the shell. `uartping` tests whichever link is built in.
+- USB shell `grbl` opens a pass-through to grblHAL. Lines are sent on Enter, `? ! ~` and Ctrl-X are sent immediately, and **Ctrl-]** returns to the shell. `ping` tests whichever link is built in.
 
 Choose the UART link in menuconfig to keep using the wiring below.
 
@@ -121,7 +121,7 @@ Driven by Tab5 `MOD_HALT1` / `MOD_HALT0` over ESP-NOW.
 | Peer | Tab5 Settings → Wireless → ESP-NOW → **S3 MAC** |
 | Encrypt | Plain ESP-NOW (PMK breaks CNC path) |
 
-Bring-up: common GND → USB shell `board mini1` or `board xiao` (sets pinout, saved) → `uartping` (or `grbl` to type commands) → Tab5 ESP-NOW MAC + channel.
+Bring-up: common GND → USB shell `board mini1` or `board xiao` (sets pinout, saved) → `ping` (or `grbl` to type commands) → Tab5 ESP-NOW MAC + channel.
 
 ### Seeed XIAO ESP32-S3 (same firmware, `-Board xiao`)
 

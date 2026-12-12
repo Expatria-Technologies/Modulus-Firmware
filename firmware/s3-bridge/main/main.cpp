@@ -186,7 +186,7 @@ static void print_help()
     printf("  board                         - list boards (grouped by vendor)\r\n");
     printf("  board <id>                    - set pinout (saved)\r\n");
     printf("  grbl                         - talk to grblHAL from this console (Ctrl-] exits)\r\n");
-    printf("  uartping                     - link test: send ? to grblHAL (not ESP-NOW)\r\n");
+    printf("  ping                         - link test: send ? to grblHAL (not ESP-NOW)\r\n");
     printf("  mpgactivate                  - send 0x8B MPG mode toggle to grblHAL\r\n");
     printf("  batchms <1-20>               - UART->ESP-NOW idle coalesce (ms)\r\n");
     printf("  led on|off                   - activity LED pulses\r\n");
@@ -336,7 +336,7 @@ static void handle_command(const char* line)
             }
         }
 
-    } else if (strcmp(cmd, "uartping") == 0) {
+    } else if (strcmp(cmd, "ping") == 0) {
         /* UART-only path - does not exercise Tab5 / ESP-NOW */
         const uint8_t probe = '?';
 #if CONFIG_S3_BRIDGE_HOST_I2C
