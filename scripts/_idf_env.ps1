@@ -116,7 +116,7 @@ function Find-ClassicIdf {
 # EIM keeps them directly under it (<tools>\esp-rom-elfs); the classic
 # installer keeps them under <IDF_TOOLS_PATH>\tools\esp-rom-elfs.
 function Find-IdfToolsPath {
-    param([string]$IdfPath)
+    param([string]$IdfPath, [string]$Version)
     $c = @()
     if ($env:IDF_TOOLS_PATH) { $c += $env:IDF_TOOLS_PATH }
     $drive = [IO.Path]::GetPathRoot($IdfPath)
@@ -133,12 +133,18 @@ function Find-IdfToolsPath {
         $c += (Join-Path $env:USERPROFILE ".espressif\tools")
         $c += (Join-Path $env:USERPROFILE ".espressif")
     }
-    foreach ($t in ($c | Select-Object -Unique)) {
-        if ((Test-Path -LiteralPath (Join-Path $t "esp-rom-elfs")) -or
-            (Test-Path -LiteralPath (Join-Path $t "tools\esp-rom-elfs"))) {
-            return $t
+    $withTools = @($c | Select-Object -Unique | Where-Object {
+        (Test-Path -LiteralPath (Join-Path $_ "esp-rom-elfs")) -or
+        (Test-Path -LiteralPath (Join-Path $_ "tools\esp-rom-elfs"))
+    })
+    # Prefer the folder that also holds a venv for this IDF release, so a
+    # classic install.ps1 tree (~\.espressif) wins over EIM's shared tools.
+    if ($Version) {
+        foreach ($t in $withTools) {
+            if (Find-IdfPythonEnv -ToolsPath $t -Version $Version) { return $t }
         }
     }
+    if ($withTools.Count -gt 0) { return $withTools[0] }
     return $null
 }
 
@@ -171,8 +177,10 @@ function Write-IdfInstallHelp {
     Write-Host ""
     Write-Host "ESP-IDF $Version is not installed (the Tab5 build is pinned to it)." -ForegroundColor Yellow
     Write-Host "Install it next to your other IDF with the ESP-IDF Installation Manager:"
-    Write-Host "  GUI: open EIM -> 'Install new version' -> pick v$Version (same install folder as your others is fine)"
-    Write-Host "  CLI: eim install -i v$Version"
+    Write-Host "  EIM: 'Install new version' -> v$Version, or CLI: eim install -i v$Version"
+    Write-Host "If EIM does not offer v$Version, install it with ESP-IDF's own installer:"
+    Write-Host "  git clone -b v$Version --recursive --depth 1 --shallow-submodules https://github.com/espressif/esp-idf.git D:\esp\v$Version\esp-idf"
+    Write-Host "  `$env:IDF_TOOLS_PATH = `"`$env:USERPROFILE\.espressif`"; D:\esp\v$Version\esp-idf\install.ps1 esp32p4,esp32c6,esp32s3"
     Write-Host "Or pass the IDF folder explicitly: -IdfPath D:\esp\v$Version\esp-idf"
     Write-Host ""
 }
@@ -220,7 +228,7 @@ function Enter-ModulusIdf {
     }
 
     $tools = $found.ToolsPath
-    if (-not $tools -or -not (Test-Path -LiteralPath $tools)) { $tools = Find-IdfToolsPath -IdfPath $found.IdfPath }
+    if (-not $tools -or -not (Test-Path -LiteralPath $tools)) { $tools = Find-IdfToolsPath -IdfPath $found.IdfPath -Version $Version }
     $venv = $found.PythonEnv
     if (-not $venv -or -not (Test-Path -LiteralPath (Join-Path $venv "Scripts\python.exe"))) {
         $venv = Find-IdfPythonEnv -ToolsPath $tools -Version $Version

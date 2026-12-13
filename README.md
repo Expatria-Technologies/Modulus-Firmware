@@ -318,7 +318,10 @@ zig build tab5-lib    # freestanding Zig library
 > installer layout, and set `IDF_PATH`, `IDF_TOOLS_PATH` and the Python venv
 > for you. A shell already set up for another IDF (for example 6.1.1) is fine:
 > the scripts switch to 6.0.1. If 6.0.1 is missing, install it next to your
-> other versions with EIM (`eim install -i v6.0.1`). Zig is found on `PATH` or
+> other versions with EIM (`eim install -i v6.0.1`), or, if EIM no longer offers
+> it, clone the `v6.0.1` tag to `D:\esp\v6.0.1\esp-idf` and run its
+> `install.ps1 esp32p4,esp32c6,esp32s3` (the script prints the exact commands).
+> Zig is found on `PATH` or
 > under `%USERPROFILE%\.local\zig\0.16.0`. Build and flash the P4 in one step:
 > `.\scripts\build_tab5.ps1 -Flash -Port COM5`.
 
