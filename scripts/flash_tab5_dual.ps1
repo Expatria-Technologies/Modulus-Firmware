@@ -33,11 +33,8 @@ if ($RepoRoot -match 'Modulus Firmware') {
 }
 
 function Resolve-ZigExe {
-    $cmd = Get-Command zig -ErrorAction SilentlyContinue
-    if (-not $cmd) {
-        Write-Error "zig not found - install Zig 0.16+ and ensure it is on PATH"
-    }
-    return $cmd.Source
+    . "$PSScriptRoot\_idf_env.ps1"
+    return (Resolve-ModulusZig)
 }
 
 $c6BuildArgs = @{ Action = "build" }

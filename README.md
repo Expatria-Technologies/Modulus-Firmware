@@ -313,6 +313,15 @@ zig build tab5-lib    # freestanding Zig library
 | S3 bridge | `.\scripts\build_s3_bridge.ps1 -Action flash -Port COM8` |
 | S3 XIAO | same image: USB shell `board xiao` (or factory ` -Board xiao`) then flash |
 
+> **ESP-IDF setup.** The scripts find ESP-IDF 6.0.1 on their own, from the
+> ESP-IDF Installation Manager (EIM, read from `eim_idf.json`) or the classic
+> installer layout, and set `IDF_PATH`, `IDF_TOOLS_PATH` and the Python venv
+> for you. A shell already set up for another IDF (for example 6.1.1) is fine:
+> the scripts switch to 6.0.1. If 6.0.1 is missing, install it next to your
+> other versions with EIM (`eim install -i v6.0.1`). Zig is found on `PATH` or
+> under `%USERPROFILE%\.local\zig\0.16.0`. Build and flash the P4 in one step:
+> `.\scripts\build_tab5.ps1 -Flash -Port COM5`.
+
 > **Use the build scripts — plain `idf.py build` is not supported for Tab5 P4.**
 >
 > `scripts/build_tab5.ps1` runs `scripts/patch_tab5_idf6_deps.ps1` first, which

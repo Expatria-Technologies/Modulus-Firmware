@@ -17,38 +17,15 @@ if ($RepoRoot -match 'Modulus Firmware') {
 }
 
 function Resolve-ZigExe {
-    $cmd = Get-Command zig -ErrorAction SilentlyContinue
-    if (-not $cmd) {
-        Write-Error "zig not found - install Zig 0.16+ and ensure it is on PATH"
-    }
-    return $cmd.Source
+    . "$PSScriptRoot\_idf_env.ps1"
+    return (Resolve-ModulusZig)
 }
 
 function Ensure-IdfEnv {
     param([string]$PathOverride)
-    if ($PathOverride) { $env:IDF_PATH = $PathOverride }
-    if ([string]::IsNullOrWhiteSpace($env:IDF_PATH)) {
-        $default = "C:\Espressif\frameworks\esp-idf-v6.0.1"
-        if (Test-Path -LiteralPath $default) {
-            $env:IDF_PATH = $default
-            Write-Host "==> IDF_PATH default: $env:IDF_PATH"
-        }
-    }
-    if ([string]::IsNullOrWhiteSpace($env:IDF_PATH)) {
-        Write-Error "IDF_PATH not set - pass -IdfPath or run ESP-IDF export.ps1"
-    }
-    Write-Host "==> IDF_PATH: $env:IDF_PATH"
-    if ($env:IDF_PATH -match 'Modulus Firmware') {
-        Write-Warning "IDF_PATH points at 'Modulus Firmware' tree - use ESP-IDF framework path only."
-    }
-    $export = Join-Path -Path $env:IDF_PATH -ChildPath "export.ps1"
-    if (-not (Test-Path -LiteralPath $export)) {
-        Write-Error "Missing export.ps1 at $export"
-    }
-    # export.ps1 picks the venv from whichever `python` is first on PATH; pin it.
+    # Finds ESP-IDF 6.0.1 (EIM or classic layout) and runs its export.ps1.
     . "$PSScriptRoot\_idf_env.ps1"
-    Set-IdfPythonEnv
-    & $export | Out-Null
+    Enter-ModulusIdf -IdfPath $PathOverride
 }
 
 if (-not $SkipAscii) {
