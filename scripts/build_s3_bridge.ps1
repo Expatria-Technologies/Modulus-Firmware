@@ -30,26 +30,9 @@ function Get-IdfDefaultsArgs {
 
 function Ensure-IdfEnv {
     param([string]$PathOverride)
-    if ($PathOverride) { $env:IDF_PATH = $PathOverride }
-    if (-not $env:IDF_PATH) {
-        $candidates = @(
-            "$env:USERPROFILE\esp\esp-idf-v6.0.1"
-            "C:\Espressif\frameworks\esp-idf-v6.0.1"
-        )
-        foreach ($p in $candidates) {
-            if (Test-Path $p) {
-                $env:IDF_PATH = $p
-                Write-Host "==> IDF_PATH default: $env:IDF_PATH"
-                break
-            }
-        }
-    }
-    if (-not $env:IDF_PATH) {
-        Write-Error "IDF_PATH not set - pass -IdfPath or run ESP-IDF export.ps1"
-    }
-    $export = Join-Path $env:IDF_PATH "export.ps1"
-    if (-not (Test-Path $export)) { Write-Error "Missing export.ps1 at $export" }
-    & $export | Out-Null
+    # Finds ESP-IDF 6.0.1 (EIM or classic layout) and runs its export.ps1.
+    . "$PSScriptRoot\_idf_env.ps1"
+    Enter-ModulusIdf -IdfPath $PathOverride
 }
 
 if (-not (Test-Path $S3Dir)) {

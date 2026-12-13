@@ -23,31 +23,16 @@ $ModulusHosted = Join-Path $C6Dir "hosted"
 $ModulusZigC6 = Join-Path $C6Dir "components\modulus_zig_c6"
 
 function Import-IdfEnv {
-    if (-not $env:IDF_PATH) {
-        $candidates = @(
-            "$env:USERPROFILE\esp\esp-idf-v6.0.1"
-            "C:\Espressif\frameworks\esp-idf-v6.0.1"
-        )
-        foreach ($p in $candidates) {
-            $export = Join-Path $p "export.ps1"
-            if (Test-Path $export) {
-                Write-Host "Sourcing $export"
-                . $export
-                return
-            }
-        }
-        throw "IDF_PATH not set. Install ESP-IDF 6.0.1+ and run export.ps1."
-    }
-    $export = Join-Path $env:IDF_PATH "export.ps1"
-    if (Test-Path $export) { . $export }
+    # Finds ESP-IDF 6.0.1 (EIM or classic layout) and runs its export.ps1.
+    . "$PSScriptRoot\_idf_env.ps1"
+    Enter-ModulusIdf
 }
 
 function Test-ZigInPath {
-    $zig = Get-Command zig -ErrorAction SilentlyContinue
-    if (-not $zig) {
-        throw "zig not in PATH - required for CONFIG_MODULUS_ZIG_C6_RUNTIME"
-    }
-    Write-Host "Using zig: $($zig.Source)"
+    # CMake finds zig with find_program(zig); this puts it on PATH if needed.
+    . "$PSScriptRoot\_idf_env.ps1"
+    $zig = Resolve-ModulusZig
+    Write-Host "Using zig: $zig"
 }
 
 function Ensure-EspHostedSlave {
