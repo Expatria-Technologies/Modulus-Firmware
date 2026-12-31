@@ -132,6 +132,36 @@ test "cnc: driver local MPG armed survives update without |MPG| tag" {
     try testing.expect(!drv.status().mpg_active);
 }
 
+test "cnc: refused MPG claim turns the badge off and is reported once" {
+    var drv = Driver.init(.{});
+    drv.setSendFn(struct {
+        fn send(_: []const u8) bool {
+            return true;
+        }
+    }.send);
+    drv.onConnect(0);
+    drv.feed("GrblHAL 1.1f\n<Idle|MPos:0.000,0.000,0.000|FS:0,0>\n");
+    drv.poll(0);
+    drv.cmdMpgToggle();
+    drv.poll(10);
+    drv.feed("<Idle|MPos:0,0,0|MPG:0>\n");
+    drv.poll(100);
+    try testing.expect(drv.status().mpg_active); // the grant may still follow
+    drv.poll(900);
+    try testing.expect(!drv.status().mpg_active);
+    try testing.expect(drv.takeMpgRefused());
+    try testing.expect(!drv.takeMpgRefused());
+
+    // Granted this time, also when an older report comes first.
+    drv.cmdMpgToggle();
+    drv.poll(1000);
+    drv.feed("<Idle|MPos:0,0,0|MPG:0>\n<Idle|MPos:0,0,0|MPG:1>\n");
+    drv.poll(1100);
+    drv.poll(2000);
+    try testing.expect(drv.status().mpg_active);
+    try testing.expect(!drv.takeMpgRefused());
+}
+
 test "cnc: driver mpg toggle skips 0x8B when local matches remote" {
     var drv = Driver.init(.{});
     var tx_len: usize = 0;

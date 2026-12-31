@@ -66,7 +66,10 @@ pub fn parseStatusReport(p: anytype, data: []const u8) void {
                 .ln   => p.status.line_number = parse_util.parseU32(val) orelse 0,
                 .wcs  => parseWcs(p, val),
                 .h    => parseHoming(p, val),
-                .mpg  => p.status.mpg_remote = (parse_util.parseU8(val) orelse 0) != 0,
+                .mpg  => {
+                    p.status.mpg_remote = (parse_util.parseU8(val) orelse 0) != 0;
+                    if (!p.status.mpg_remote) p.status.mpg_off_reports +%= 1;
+                },
                 .a    => parseAccessories(p, val),
                 .d    => p.status.diameter_mode = (parse_util.parseU8(val) orelse 0) != 0,
                 .sc   => parseScaledAxes(p, val),

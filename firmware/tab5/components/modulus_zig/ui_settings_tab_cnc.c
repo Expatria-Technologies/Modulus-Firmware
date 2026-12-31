@@ -347,7 +347,6 @@ static void protocol_changed_cb(lv_event_t *e)
         modulus_nvs_set_u16("tn_port", 7878);
     }
     modulus_zig_transport_reinit();
-    modulus_zig_cmd_reset();
     cnc_request_rebuild();
 }
 
@@ -357,7 +356,6 @@ static void reconnect_cb(lv_event_t *e)
     modulus_espnow_debug_event("cnc_ui", "reconnect pressed");
     modulus_ui_snackbar_show("Reconnecting...", 2200);
     modulus_zig_transport_reinit();
-    modulus_zig_cmd_reset();
     cnc_request_rebuild();
 }
 
@@ -412,7 +410,6 @@ static void disconnect_cb(lv_event_t *e)
     modulus_espnow_debug_event("cnc_ui", "disconnect pressed (cnc_conn=off)");
     modulus_nvs_set_u8("cnc_conn", CNC_XPORT_OFF);
     modulus_zig_transport_reinit();
-    modulus_zig_cmd_reset();
     cnc_request_rebuild();
 }
 

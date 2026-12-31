@@ -1910,6 +1910,13 @@ pub const Engine = struct {
         self.showSnackbarAction(message, null, null);
     }
 
+    /// An error that is shown even with notifications off, which is the default:
+    /// something the operator asked for did not happen, or a job has stopped.
+    pub fn showSnackbarAlert(self: *Engine, message: []const u8) void {
+        self.snack_level = .err;
+        self.showSnackbarAction(message, "OK", null);
+    }
+
     /// Brief persist ack — shorter than normal snackbars.
     fn notifySaved(self: *Engine) void {
         self.showSnackbar("Saved");
@@ -4245,7 +4252,9 @@ pub const Engine = struct {
             if (self.snack_undo_dark) |d| {
                 self.prefs.display.darkmode = d;
                 self.applyPrefs();
-            } else if (self.zb_temp_alarm_idx < 12) {
+            } else if (self.zb_temp_alarm_idx < 12 and
+                std.mem.eql(u8, self.snack_action_buf[0..self.snack_action_len], "Acknowledge"))
+            {
                 self.zb_temp_alarm_ack_mask |= @as(u16, 1) << @intCast(self.zb_temp_alarm_idx);
             }
             self.snack_frames = 0;
@@ -8756,6 +8765,11 @@ test "snackbar importance filter honours notification prefs" {
     try std.testing.expectEqual(@as(usize, 0), eng.snack_len);
     eng.showSnackbarError("boom");
     try std.testing.expectEqual(@as(usize, 0), eng.snack_len);
+
+    // Alerts are never muted.
+    eng.showSnackbarAlert("boom");
+    try std.testing.expect(eng.snack_len > 0);
+    eng.snack_len = 0;
 
     // All: plain info shows.
     eng.prefs.display.notify_en = true;
