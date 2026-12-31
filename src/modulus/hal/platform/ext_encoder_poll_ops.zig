@@ -45,15 +45,13 @@ pub fn onJogModeChange(enc: *state_mod.ExtEncoder, d: *driver.Driver, st: cnc_st
 }
 
 /// The wheel jogs with MPG control in Idle and Jog, and in a tool change, where
-/// the bridge gives that control. With the spindle or coolant on grblHAL is
-/// about to return to the work, so no jogging in Tool then. MPG on this pendant
-/// is not enough: when the controller reports who has control, that decides.
+/// the bridge gives that control. MPG on this pendant is not enough: when the
+/// controller reports who has control, that decides.
 pub fn canJog(st: cnc_state.MachineStatus, axis: u8, d: *driver.Driver) bool {
     if (axis == 0 or !d.canJog()) return false;
     if (!st.mpg_active or (st.mpg_reported and !st.mpg_remote)) return false;
     return switch (st.state) {
-        .idle, .jog => true,
-        .tool => st.spindle_dir == .stop and !st.coolant_on,
+        .idle, .jog, .tool => true,
         else => false,
     };
 }

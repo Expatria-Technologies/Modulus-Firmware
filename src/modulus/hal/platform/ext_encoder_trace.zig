@@ -13,7 +13,7 @@ else
 pub fn wheelBlock(st: cnc_state.MachineStatus, axis: u8) u8 {
     if (!st.mpg_active or (st.mpg_reported and !st.mpg_remote)) return @intFromEnum(consts.WheelBlock.mpg_off);
     if (axis == 0) return @intFromEnum(consts.WheelBlock.no_axis);
-    if (st.state != .idle and st.state != .jog) return @intFromEnum(consts.WheelBlock.bad_state);
+    if (st.state != .idle and st.state != .jog and st.state != .tool) return @intFromEnum(consts.WheelBlock.bad_state);
     return @intFromEnum(consts.WheelBlock.session);
 }
 

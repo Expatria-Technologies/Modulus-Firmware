@@ -254,12 +254,4 @@ test "hal: ext encoder jogs only with control, also in a tool change" {
     }
     snap.state = .run;
     try std.testing.expect(!poll_ops.canJog(snap, 'X', &drv));
-
-    // The spindle or coolant comes on before grblHAL returns to the work.
-    snap.state = .tool;
-    snap.spindle_dir = .cw;
-    try std.testing.expect(!poll_ops.canJog(snap, 'X', &drv));
-    snap.spindle_dir = .stop;
-    snap.coolant_on = true;
-    try std.testing.expect(!poll_ops.canJog(snap, 'X', &drv));
 }
