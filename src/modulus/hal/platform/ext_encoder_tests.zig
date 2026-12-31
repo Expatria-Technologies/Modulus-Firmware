@@ -1,6 +1,7 @@
 //! ExtEncoder integration tests.
 
 const std = @import("std");
+const cnc_state = @import("../../cnc/cnc_state.zig");
 const driver = @import("../../cnc/driver.zig");
 const settings_store = @import("../../core/settings_store.zig");
 const settings_keys = @import("../../core/settings_keys.zig");
@@ -215,7 +216,7 @@ test "hal: ext encoder velo ignores contpct base scale" {
     try std.testing.expect(enc.cont_feed >= 100.0);
 }
 
-test "hal: ext encoder jogs in a tool change whatever the MPG setting" {
+test "hal: ext encoder jogs only with control, also in a tool change" {
     var store = settings_store.Store.init(std.testing.allocator);
     defer store.deinit();
     var coex: i2c_coex.I2cCoex = .{};
@@ -232,27 +233,33 @@ test "hal: ext encoder jogs in a tool change whatever the MPG setting" {
     drv.feed("GrblHAL 1.1f\n<Idle|MPos:0.000,0.000,0.000|FS:0,0>\n");
 
     var snap = drv.statusLocal().*;
-    snap.mpg_active = false;
-    snap.state = .idle;
-    poll_ops.updateToolJog(&enc, snap);
-    try std.testing.expect(!poll_ops.canJog(&enc, snap, 'X', &drv));
-
     snap.state = .tool;
-    poll_ops.updateToolJog(&enc, snap);
-    try std.testing.expect(poll_ops.canJog(&enc, snap, 'X', &drv));
-    try std.testing.expect(!poll_ops.canJog(&enc, snap, 0, &drv));
+    snap.mpg_active = false;
+    try std.testing.expect(!poll_ops.canJog(snap, 'X', &drv));
 
-    // A jog started in the tool change keeps going.
-    snap.state = .jog;
-    poll_ops.updateToolJog(&enc, snap);
-    try std.testing.expect(poll_ops.canJog(&enc, snap, 'X', &drv));
-
-    // Back to Idle after the tool change: MPG rules again.
-    snap.state = .idle;
-    poll_ops.updateToolJog(&enc, snap);
-    snap.state = .jog;
-    poll_ops.updateToolJog(&enc, snap);
-    try std.testing.expect(!poll_ops.canJog(&enc, snap, 'X', &drv));
+    // Armed here, but the reports say that another pendant or nobody has control.
     snap.mpg_active = true;
-    try std.testing.expect(poll_ops.canJog(&enc, snap, 'X', &drv));
+    snap.mpg_reported = true;
+    snap.mpg_remote = false;
+    for ([_]cnc_state.MachineState{ .idle, .jog, .tool }) |state| {
+        snap.state = state;
+        try std.testing.expect(!poll_ops.canJog(snap, 'X', &drv));
+    }
+
+    snap.mpg_remote = true;
+    for ([_]cnc_state.MachineState{ .idle, .jog, .tool }) |state| {
+        snap.state = state;
+        try std.testing.expect(poll_ops.canJog(snap, 'X', &drv));
+        try std.testing.expect(!poll_ops.canJog(snap, 0, &drv));
+    }
+    snap.state = .run;
+    try std.testing.expect(!poll_ops.canJog(snap, 'X', &drv));
+
+    // The spindle or coolant comes on before grblHAL returns to the work.
+    snap.state = .tool;
+    snap.spindle_dir = .cw;
+    try std.testing.expect(!poll_ops.canJog(snap, 'X', &drv));
+    snap.spindle_dir = .stop;
+    snap.coolant_on = true;
+    try std.testing.expect(!poll_ops.canJog(snap, 'X', &drv));
 }

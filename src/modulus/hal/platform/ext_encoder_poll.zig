@@ -28,8 +28,7 @@ pub fn run(enc: *state_mod.ExtEncoder, now_ms: u32) void {
     // so the stop timer still starts from the count that initiated the jog.
     if (delta != 0) enc.last_wheel_move_ms = now_ms;
 
-    ops.updateToolJog(enc, st);
-    if (!ops.canJog(enc, st, axis, d)) {
+    if (!ops.canJog(st, axis, d)) {
         ops.handleBlocked(enc, d, st, axis, state_u8, delta);
         return;
     }
