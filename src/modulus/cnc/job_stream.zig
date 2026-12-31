@@ -42,7 +42,6 @@ pub const default_ack_timeout_ms: u32 = 4000;
 pub const rt_mpg_toggle: u8 = 0x8B;
 pub const rt_feed_hold: u8 = '!';
 pub const rt_cycle_start: u8 = '~';
-pub const rt_soft_reset: u8 = 0x18;
 
 pub const State = enum {
     /// No job loaded.
@@ -59,7 +58,7 @@ pub const State = enum {
     draining,
     /// Finished cleanly; MPG released.
     complete,
-    /// Operator abort or fault; soft reset sent, MPG released.
+    /// Operator abort or fault; MPG released if we held it.
     aborted,
 };
 
@@ -226,8 +225,9 @@ pub const Streamer = struct {
             .idle, .loaded, .complete, .aborted => return .none,
             .claiming => {
                 if (now_ms -% self.last_ack_ms > self.ack_timeout_ms) {
+                    // No line has been sent, so there is nothing to stop. Never
+                    // reset here: it would hit whoever does have control.
                     self.failWith(.claim_denied);
-                    return .{ .realtime = rt_soft_reset };
                 }
                 return .none;
             },
@@ -304,9 +304,11 @@ pub const Streamer = struct {
     }
 
     /// Release action once terminal; caller sends it then may reset().
+    /// 0x8B is a toggle: without a grant, or after losing it, there is nothing
+    /// to release and sending it would claim MPG instead.
     pub fn releaseAction(self: *const Streamer) ?Action {
         return switch (self.state) {
-            .complete, .aborted => if (self.claimed) .{ .realtime = rt_mpg_toggle } else .none,
+            .complete, .aborted => if (self.claimed and self.saw_grant and self.fault != .mpg_lost) .{ .realtime = rt_mpg_toggle } else .none,
             else => null,
         };
     }
@@ -422,6 +424,18 @@ test "claim refusal aborts instead of streaming blind" {
     try std.testing.expectEqual(Fault.claim_denied, s.fault);
 }
 
+test "claim timeout gives up without touching the controller" {
+    var ts = TestSource{ .lines = &demo };
+    var s: Streamer = .{};
+    loaded(&s, &ts);
+    _ = s.startRequest(0, true);
+    // No soft reset, and no 0x8B: that would claim MPG after all.
+    try std.testing.expectEqual(Action.none, s.next(default_ack_timeout_ms + 1));
+    try std.testing.expectEqual(State.aborted, s.state);
+    try std.testing.expectEqual(Fault.claim_denied, s.fault);
+    try std.testing.expectEqual(Action.none, s.releaseAction().?);
+}
+
 test "character-count window bounds bytes in flight" {
     var ts = TestSource{ .lines = &demo };
     var s: Streamer = .{};
@@ -524,6 +538,8 @@ test "MPG revoked mid-job aborts" {
     _ = s.next(1);
     s.onMpgLost();
     try std.testing.expectEqual(Fault.mpg_lost, s.fault);
+    // Already off: a toggle would take control back.
+    try std.testing.expectEqual(Action.none, s.releaseAction().?);
 }
 
 test "dead-man feed-holds when acks stop" {

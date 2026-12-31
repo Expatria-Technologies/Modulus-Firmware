@@ -9,10 +9,12 @@
  *
  * grblHAL -> module (host writes):
  *   on_receive (ISR, one call per write transaction) -> frame queue ->
- *   rx task strips COUNT, coalesces, -> ESP-NOW to Tab5 + USB console tap.
+ *   rx task strips COUNT, coalesces, -> pendant_link.cpp (Tab5 over ESP-NOW,
+ *   Jog3K over USB) + USB console tap.
  */
 #include "i2c_link.h"
 #include "host_link.h"
+#include "pendant_link.h"
 #include "espnow_link.h"
 #include "bridge_board.h"
 #include "bridge_config.h"
@@ -47,7 +49,7 @@ static const char *TAG = "i2c_link";
 static constexpr size_t   kLineBufSize   = 2048;  /* line data waiting for grblHAL */
 static constexpr size_t   kRtBufSize     = 64;    /* realtime bytes waiting */
 static constexpr size_t   kRxQueueDepth  = 32;    /* write frames from grblHAL */
-static constexpr size_t   kCoalesceMax   = 512;   /* grblHAL -> Tab5 batch size */
+static constexpr size_t   kCoalesceMax   = PENDANT_LINK_BATCH_MAX;   /* grblHAL -> pendants batch size */
 static constexpr uint32_t kSlaveWriteMs  = 10;
 static constexpr uint32_t kReadTimeoutMs = 250;   /* KPSTR held this long unread: give up */
 static constexpr uint32_t kRestrobeUs    = 100;   /* KPSTR released this long before re-assert */
@@ -59,6 +61,7 @@ typedef struct {
 
 static i2c_slave_dev_handle_t s_dev = nullptr;
 static StreamBufferHandle_t   s_line = nullptr;
+static bool                   s_line_started = false;  /* grblHAL has read part of a line */
 static StreamBufferHandle_t   s_rt = nullptr;
 static SemaphoreHandle_t      s_lock = nullptr;   /* guards both buffers + KPSTR */
 static QueueHandle_t          s_rx_q = nullptr;
@@ -101,6 +104,63 @@ static size_t pending_locked(void)
 
 /* ── Module -> grblHAL ──────────────────────────────────────────────────── */
 
+/* Caller holds s_lock. */
+static void assert_if_pending_locked(void)
+{
+    if (pending_locked() > 0 && !s_kpstr_low.load(std::memory_order_relaxed)) {
+        /* KPSTR going low from idle: grblHAL is not reading now, so this is a
+         * safe point to drop anything an aborted read left in the TX FIFO. */
+        if (s_dev) (void)i2c_slave_reset_tx_fifo(s_dev);
+        kpstr_set_locked(true);
+    }
+}
+
+bool i2c_link_send_line(const uint8_t *data, size_t len)
+{
+    if (!data || len == 0 || !s_lock) return false;
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const bool room = xStreamBufferSpacesAvailable(s_line) >= len;
+    if (room) {
+        (void)xStreamBufferSend(s_line, data, len, 0);
+        assert_if_pending_locked();
+    } else {
+        s_drops.fetch_add(static_cast<uint32_t>(len), std::memory_order_relaxed);
+    }
+    xSemaphoreGive(s_lock);
+    return room;
+}
+
+void i2c_link_send_mpg_toggle(void)
+{
+    static const uint8_t toggle = 0x8B;
+    if (!s_lock) return;
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (xStreamBufferSend(s_line, &toggle, 1, 0) != 1) s_drops.fetch_add(1, std::memory_order_relaxed);
+    assert_if_pending_locked();
+    xSemaphoreGive(s_lock);
+}
+
+void i2c_link_discard_lines(bool keep_started)
+{
+    static uint8_t rest[I2C_LINK_FRAME_SIZE * 9];   /* guarded by s_lock; a line is 257 at most */
+    size_t n = 0;
+    if (!s_lock) return;
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (keep_started && s_line_started) {
+        while (n < sizeof(rest) && xStreamBufferReceive(s_line, &rest[n], 1, 0) == 1) {
+            if (rest[n++] == '\n') break;
+        }
+    }
+    (void)xStreamBufferReset(s_line);
+    if (n) (void)xStreamBufferSend(s_line, rest, n, 0);
+    else s_line_started = false;
+    /* KPSTR stays as it is: grblHAL reads an empty frame if nothing is left. */
+    xSemaphoreGive(s_lock);
+}
+
 void i2c_link_send(const uint8_t *data, size_t len)
 {
     if (!data || len == 0 || !s_lock) return;
@@ -121,12 +181,7 @@ void i2c_link_send(const uint8_t *data, size_t len)
         if (sent < run) s_drops.fetch_add(static_cast<uint32_t>(run - sent), std::memory_order_relaxed);
         i += run;
     }
-    if (pending_locked() > 0 && !s_kpstr_low.load(std::memory_order_relaxed)) {
-        /* KPSTR going low from idle: grblHAL is not reading now, so this is a
-         * safe point to drop anything an aborted read left in the TX FIFO. */
-        if (s_dev) (void)i2c_slave_reset_tx_fifo(s_dev);
-        kpstr_set_locked(true);
-    }
+    assert_if_pending_locked();
     xSemaphoreGive(s_lock);
 }
 
@@ -173,7 +228,9 @@ static void tx_task(void *)
         xSemaphoreTake(s_lock, portMAX_DELAY);
         n = xStreamBufferReceive(s_rt, frame + 1, I2C_LINK_MAX_DATA, 0);
         if (n < I2C_LINK_MAX_DATA) {
-            n += xStreamBufferReceive(s_line, frame + 1 + n, I2C_LINK_MAX_DATA - n, 0);
+            const size_t got = xStreamBufferReceive(s_line, frame + 1 + n, I2C_LINK_MAX_DATA - n, 0);
+            n += got;
+            if (got) s_line_started = frame[n] != '\n' && frame[n] != 0x8B;
         }
         more = pending_locked() > 0;
         if (!more) kpstr_set_locked(false);
@@ -220,6 +277,7 @@ static void check_read_timeout(void)
     }
     const size_t lost = xStreamBufferBytesAvailable(s_line);
     (void)xStreamBufferReset(s_line);
+    s_line_started = false;
     const size_t rt = xStreamBufferBytesAvailable(s_rt);
     kpstr_set_locked(false);
     if (rt > 0) {
@@ -265,6 +323,7 @@ static void rx_task(void *)
     for (;;) {
         espnow_flush_pending_ack();
         check_read_timeout();
+        pendant_link_poll();
         const TickType_t wait = have ? pdMS_TO_TICKS(host_link_batch_ms()) : pdMS_TO_TICKS(20);
         if (xQueueReceive(s_rx_q, &f, wait ? wait : 1) == pdTRUE) {
             const uint8_t count = f.len ? f.data[0] : 0;
@@ -276,7 +335,7 @@ static void rx_task(void *)
             host_link_note_from_host(f.data + 1, count);
 
             if (have + count > sizeof(batch)) {
-                (void)espnow_queue_to_tab5(batch, have);
+                pendant_link_from_host(batch, have);
                 have = 0;
             }
             memcpy(batch + have, f.data + 1, count);
@@ -285,7 +344,7 @@ static void rx_task(void *)
         }
         /* Idle for batch_ms: hand what we have to ESP-NOW. */
         if (have) {
-            (void)espnow_queue_to_tab5(batch, have);
+            pendant_link_from_host(batch, have);
             have = 0;
         }
     }

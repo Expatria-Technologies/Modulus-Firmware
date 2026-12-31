@@ -29,6 +29,13 @@ pub const Driver = struct {
     initialized: bool = false,
     mpg_user_wants_off: bool = false,
     mpg_local_armed: bool = false,
+    /// A 0x8B claim was sent and its result is not known yet.
+    mpg_claim_pending: bool = false,
+    mpg_claim_timed: bool = false,
+    mpg_claim_ms: u32 = 0,
+    mpg_claim_off_reports: u8 = 0,
+    /// Set when a claim was refused, until the UI has shown it.
+    mpg_refused: bool = false,
     last_evt_state: cnc_state.MachineState = .disconnected,
     store: ?*settings_store.Store = null,
     bus: ?*event_bus.EventBus = null,
@@ -205,6 +212,7 @@ pub const Driver = struct {
             self.snapshot.jog_mode = jog_mode;
             self.snapshot.units_mm = units_mm;
 
+            self.checkMpgClaim(tick_ms);
             if (self.snapshot.mpg_remote) {
                 self.snapshot.mpg_active = !self.mpg_user_wants_off;
             } else {
@@ -454,6 +462,37 @@ pub const Driver = struct {
 
     pub fn cmdSingleStep(self: *Driver) void {
         commands.cmdSingleStep(self);
+    }
+
+    /// A claim is refused when the controller has reported `|MPG:0` since and
+    /// still does after this time. Controllers without the field keep the
+    /// locally armed state.
+    const mpg_claim_result_ms: u32 = 800;
+
+    /// Caller holds the snapshot lock.
+    fn checkMpgClaim(self: *Driver, tick_ms: u32) void {
+        if (!self.mpg_claim_pending) return;
+        if (!self.mpg_claim_timed) {
+            self.mpg_claim_timed = true;
+            self.mpg_claim_ms = tick_ms;
+        }
+        if (self.snapshot.mpg_remote) {
+            self.mpg_claim_pending = false;
+        } else if (tick_ms -% self.mpg_claim_ms >= mpg_claim_result_ms) {
+            self.mpg_claim_pending = false;
+            if (self.snapshot.mpg_off_reports != self.mpg_claim_off_reports) {
+                self.mpg_local_armed = false;
+                self.mpg_refused = true;
+            }
+        }
+    }
+
+    /// True once per refused claim.
+    pub fn takeMpgRefused(self: *Driver) bool {
+        self.lockSnapshot();
+        defer self.unlockSnapshot();
+        defer self.mpg_refused = false;
+        return self.mpg_refused;
     }
 
     pub fn cmdMpgToggle(self: *Driver) void {

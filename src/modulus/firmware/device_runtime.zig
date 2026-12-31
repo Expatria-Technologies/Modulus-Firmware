@@ -286,6 +286,10 @@ pub fn cmdMpgToggle() void {
     rt.drv.cmdMpgToggle();
 }
 
+pub fn takeMpgRefused() bool {
+    return boot_ok and rt.drv.takeMpgRefused();
+}
+
 pub fn mpgRemote() u8 {
     if (!boot_ok) return 0;
     return if (rt.drv.status().mpg_remote) @as(u8, 1) else 0;

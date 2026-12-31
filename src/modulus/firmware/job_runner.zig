@@ -229,7 +229,6 @@ pub const JobRunner = struct {
                 job_stream.rt_mpg_toggle => drv.engine.sendMpgToggle(),
                 job_stream.rt_feed_hold => drv.engine.sendFeedHold(),
                 job_stream.rt_cycle_start => drv.engine.sendCycleStart(),
-                job_stream.rt_soft_reset => drv.engine.sendReset(),
                 else => {},
             },
             // Straight to the engine, NOT sendGcodeClamped: the spindle clamp

@@ -347,16 +347,18 @@ fn mirrorJobStatus(eng: *Engine) void {
                     eng.showSnackbar("Job aborted");
                 }
             },
-            .claim_denied => eng.showSnackbarError("MPG refused - is a sender streaming?"),
-            .mpg_lost => eng.showSnackbarError("MPG lost - job stopped"),
-            .controller_error => eng.showSnackbarError("Controller rejected a line"),
-            .ack_timeout => eng.showSnackbarError("Link timeout - feed held"),
-            .read_failed => eng.showSnackbarError("USB read failed - job stopped"),
+            .claim_denied => eng.showSnackbarAlert("Job not started - MPG control refused"),
+            .mpg_lost => eng.showSnackbarAlert("MPG lost - job stopped"),
+            .controller_error => eng.showSnackbarAlert("Controller rejected a line"),
+            .ack_timeout => eng.showSnackbarAlert("Link timeout - feed held"),
+            .read_failed => eng.showSnackbarAlert("USB read failed - job stopped"),
         }
         eng.job_armed = false;
         eng.requestFull();
     }
     g_job_was_active = js.active;
+
+    if (device_runtime.takeMpgRefused()) eng.showSnackbarAlert("MPG control refused");
 }
 
 /// LVGL `modulus_ui_status_bar_update` + overrides — machine-reported fields win.

@@ -11,6 +11,9 @@
 #include "bridge_config.h"
 #include "bridge_nvs.h"
 #include "espnow_link.h"
+#if CONFIG_S3_BRIDGE_HOST_I2C
+#include "pendant_link.h"
+#endif
 
 #include <atomic>
 
@@ -292,6 +295,7 @@ void host_link_init(void)
     activity_led_init();
     host_link_led_test(LED_BOOT_TEST_MS);
 #if CONFIG_S3_BRIDGE_HOST_I2C
+    pendant_link_init();
     i2c_link_init();
 #else
     uart_link_init();

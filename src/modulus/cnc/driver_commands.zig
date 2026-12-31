@@ -453,6 +453,9 @@ pub fn cmdMpgToggle(drv: anytype) void {
     drv.mpg_local_armed = want;
     drv.mpg_user_wants_off = !want;
     drv.snapshot.mpg_active = want;
+    drv.mpg_claim_pending = want and !remote;
+    drv.mpg_claim_timed = false;
+    drv.mpg_claim_off_reports = drv.snapshot.mpg_off_reports;
     gating.unlockSnapshot(drv);
     if (gating.isConnected(drv) and want != remote) {
         drv.engine.sendMpgToggle();
