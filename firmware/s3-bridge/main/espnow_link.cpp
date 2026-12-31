@@ -7,6 +7,9 @@
 #include "espnow_link.h"
 #include "host_link.h"
 #include "halt_gpio.h"
+#if CONFIG_S3_BRIDGE_HOST_I2C
+#include "pendant_link.h"
+#endif
 #include "bridge_config.h"
 #include "bridge_nvs.h"
 #include "bridge_protocol.h"
@@ -319,7 +322,11 @@ static void inbound_worker(void*)
         flush_pending_mod_ack();
         flush_pending_channel_change();
         if (xQueueReceive(s_inbound_q, &pkt, pdMS_TO_TICKS(20)) == pdTRUE) {
+#if CONFIG_S3_BRIDGE_HOST_I2C
+            pendant_link_from_tab5(pkt.data, pkt.len);
+#else
             host_link_send(pkt.data, pkt.len);
+#endif
         }
     }
 }

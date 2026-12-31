@@ -5,6 +5,9 @@
 #include "bridge_config.h"
 #include "bridge_board.h"
 #include "espnow_link.h"
+#if CONFIG_S3_BRIDGE_HOST_I2C
+#include "pendant_link.h"
+#endif
 #include "host_link.h"
 #include "halt_gpio.h"
 #include "status_rgb.h"
@@ -66,7 +69,7 @@ static int log_vprintf(const char* fmt, va_list args)
     va_list copy;
     va_copy(copy, args);
     const int n = s_console_vprintf ? s_console_vprintf(fmt, args) : 0;
-    if (!s_passthrough.load(std::memory_order_relaxed)) {
+    if (!s_passthrough.load(std::memory_order_relaxed) && !pendant_link_jog3k_active()) {
         char line[160];
         const int len = vsnprintf(line, sizeof(line), fmt, copy);
         if (len > 0) {
@@ -201,6 +204,9 @@ static void print_status()
     }
     printf("  HALT_host        : GPIO%d (%s)\r\n", halt_gpio_pin(),
            halt_gpio_is_asserted() ? "ASSERTED" : "released");
+#if CONFIG_S3_BRIDGE_HOST_I2C
+    printf("  MPG control      : %s\r\n", pendant_link_owner_str());
+#endif
     printf("  Bytes -> grblHAL : %lu\r\n",   (unsigned long)host_link_bytes_to_host());
     printf("  Bytes <- grblHAL : %lu\r\n",   (unsigned long)host_link_bytes_from_host());
     printf("================================\r\n\r\n");
@@ -463,9 +469,36 @@ static bool is_exit_line(const uint8_t* line, int len)
     return len - i == 4 && strncasecmp(reinterpret_cast<const char*>(line + i), "exit", 4) == 0;
 }
 
+#if CONFIG_S3_BRIDGE_HOST_I2C
+static constexpr uint8_t  kJog3kHello     = 0x87;
+static constexpr uint32_t kJog3kSilenceMs = 3000;   /* it polls every 100 ms */
+
+/* The USB port belongs to the Jog3K until it is unplugged or stops polling. */
+static void jog3k_session(uint8_t first)
+{
+    uint8_t buf[64];
+    TickType_t last = xTaskGetTickCount();
+
+    espnow_trace_set(false);        /* writes to this port */
+    pendant_link_jog3k_connected();
+    pendant_link_from_jog3k(&first, 1);
+    for (;;) {
+        const int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), pdMS_TO_TICKS(5));
+        const TickType_t now = xTaskGetTickCount();
+        if (n > 0) {
+            last = now;
+            pendant_link_from_jog3k(buf, static_cast<size_t>(n));
+        } else if (!usb_serial_jtag_is_connected() || now - last >= pdMS_TO_TICKS(kJog3kSilenceMs)) {
+            break;
+        }
+    }
+    pendant_link_jog3k_disconnected();
+}
+#endif
+
 static void shell_task(void* arg)
 {
-    char line[64];
+    char line[64] = {};
     int  pos = 0;
     uint8_t gline[256];   /* grbl pass-through line (grblHAL max is 256) */
     int  gpos = 0;
@@ -477,8 +510,28 @@ static void shell_task(void* arg)
 
     while (1) {
         uint8_t byte = 0;
-        if (usb_serial_jtag_read_bytes(&byte, 1, pdMS_TO_TICKS(20)) != 1) continue;
+        if (usb_serial_jtag_read_bytes(&byte, 1, pdMS_TO_TICKS(20)) != 1) {
+#if CONFIG_S3_BRIDGE_HOST_I2C
+            /* Unplugged with the pass-through on: a Jog3K must not end up in it. */
+            if (!usb_serial_jtag_is_connected() && s_passthrough.exchange(false)) gpos = 0;
+#endif
+            continue;
+        }
         const int ch = byte;
+
+#if CONFIG_S3_BRIDGE_HOST_I2C
+        /* A Jog3K is the USB host on this port. It starts with a request for a
+         * full status report, which nobody types at the start of a line. If it
+         * did not get an answer there can be status requests before it. */
+        if (byte == kJog3kHello && !s_passthrough.load(std::memory_order_relaxed) &&
+            (int)strspn(line, "?") >= pos) {
+            pos = 0;
+            line[0] = '\0';
+            jog3k_session(byte);
+            printf("\r\n> ");
+            continue;
+        }
+#endif
 
         if (s_passthrough.load(std::memory_order_relaxed)) {
             if (ch == kPassthroughExit) {
@@ -527,6 +580,7 @@ static void shell_task(void* arg)
             fflush(stdout);
         } else if (ch >= 0x20 && pos < (int)(sizeof(line) - 1)) {
             line[pos++] = (char)ch;
+            line[pos] = '\0';
             const uint8_t echo = (uint8_t)ch;
             (void)usb_serial_jtag_write_bytes(&echo, 1, pdMS_TO_TICKS(20));
             fflush(stdout);

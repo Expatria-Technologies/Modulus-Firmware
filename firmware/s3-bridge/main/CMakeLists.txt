@@ -2,7 +2,7 @@
 # compiled in. Both driver components stay in REQUIRES: CONFIG_ values are not
 # known yet when IDF expands component requirements.
 if(CONFIG_S3_BRIDGE_HOST_I2C)
-    set(host_link_srcs "i2c_link.cpp")
+    set(host_link_srcs "i2c_link.cpp" "pendant_link.cpp" "mpg_arbiter.cpp")
 else()
     set(host_link_srcs "uart_link.cpp")
 endif()

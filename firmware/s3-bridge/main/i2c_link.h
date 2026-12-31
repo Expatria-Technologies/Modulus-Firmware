@@ -36,6 +36,14 @@ void     i2c_link_init(void);
 /* Queue bytes for grblHAL to read. Realtime bytes jump the queue. */
 void     i2c_link_send(const uint8_t *data, size_t len);
 
+/* For the pendants, see mpg_arbiter.h. A line includes its newline and is
+ * queued whole or, when there is no room, not at all (returns false). */
+bool     i2c_link_send_line(const uint8_t *data, size_t len);
+/* 0x8B queued after the lines instead of overtaking them. */
+void     i2c_link_send_mpg_toggle(void);
+/* Drop queued lines; keep_started keeps the rest of a line read in part. */
+void     i2c_link_discard_lines(bool keep_started);
+
 bool     i2c_link_self_check(void);
 void     i2c_link_reset_stats(void);
 
