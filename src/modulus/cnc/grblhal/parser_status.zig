@@ -68,6 +68,7 @@ pub fn parseStatusReport(p: anytype, data: []const u8) void {
                 .h    => parseHoming(p, val),
                 .mpg  => {
                     p.status.mpg_remote = (parse_util.parseU8(val) orelse 0) != 0;
+                    p.status.mpg_reported = true;
                     if (!p.status.mpg_remote) p.status.mpg_off_reports +%= 1;
                 },
                 .a    => parseAccessories(p, val),

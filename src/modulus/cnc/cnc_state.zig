@@ -102,6 +102,8 @@ pub const MachineStatus = struct {
     homed: bool = false,
     homed_axes: u8 = 0,
     mpg_remote: bool = false,
+    /// The controller has sent the `|MPG:` field: only it tells who has control.
+    mpg_reported: bool = false,
     /// Counts explicit `|MPG:0` fields, to tell a refused claim from no answer.
     mpg_off_reports: u8 = 0,
     active_axis: ActiveAxis = .x,

@@ -26,9 +26,43 @@ void MpgArbiter::sendToggle(Toggle kind, uint32_t now_ms)
     host_.mpgToggle();
 }
 
+/* Stop the jog of the pendant that loses control in a tool change. A line that
+ * grblHAL has read in part is completed, it keeps the start of it. */
+void MpgArbiter::stopToolJog()
+{
+    host_.discardLines(true);
+    if (strcmp(last_state_, "Jog") == 0) host_.realtime(kJogCancel);
+}
+
+void MpgArbiter::onToolToggle(Pendant p)
+{
+    if (tool_owner_ == Pendant::None) {
+        tool_owner_ = p;
+        tool_shown_ = false;
+    } else if (tool_owner_ == p && tool_shown_) {
+        tool_owner_ = Pendant::None;
+        stopToolJog();
+    }
+    askAll();                                   /* shows both pendants the result */
+}
+
+void MpgArbiter::endToolChange()
+{
+    tool_change_ = false;
+    if (tool_owner_ == Pendant::None) return;
+    tool_owner_ = Pendant::None;
+    host_.discardLines(true);
+    askAll();
+}
+
 void MpgArbiter::onToggle(Pendant p, uint32_t now_ms)
 {
     if (toggle_ != Toggle::None) return;        /* a second one would undo the first */
+
+    if (tool_change_ && mpg_ == Mpg::Off) {
+        onToolToggle(p);
+        return;
+    }
 
     switch (mpg_) {
     case Mpg::Unknown:
@@ -98,6 +132,7 @@ void MpgArbiter::onMpgReport(bool on, uint32_t now_ms)
         on_confirmed_ = true;
         if (mpg_ != Mpg::On) {
             mpg_ = Mpg::On;
+            tool_owner_ = Pendant::None;
             /* Switched on by something else, or after a restart: no owner. */
             if (claimer_ != Pendant::None && now_ms - toggle_ms_ < kLateGrantMs) owner_ = claimer_;
         }
@@ -120,6 +155,13 @@ void MpgArbiter::onState(uint32_t now_ms)
                       strcmp(state_, "Sleep") == 0;
     if (rest && !resting_) rest_ms_ = now_ms;
     resting_ = rest;
+
+    /* grblHAL also reports Tool while it moves by itself to complete the change. */
+    if (strcmp(state_, "Tool") == 0)
+        tool_change_ = true;
+    else if (tool_change_ && strcmp(state_, "Jog") != 0 && strcmp(state_, "Hold") != 0 &&
+             strcmp(state_, "Door") != 0)
+        endToolChange();
 }
 
 void MpgArbiter::fromHost(const uint8_t *data, size_t len, uint8_t *tab5, uint8_t *jog3k, uint32_t now_ms)
@@ -153,7 +195,10 @@ void MpgArbiter::fromHost(const uint8_t *data, size_t len, uint8_t *tab5, uint8_
         if (!report_) {
             /* "GrblHAL 1.1f ...": it has restarted, and need not report |MPG:0. */
             if (banner_ < sizeof(banner) - 1 && c == static_cast<uint8_t>(banner[banner_])) {
-                if (++banner_ == sizeof(banner) - 1) askAll();
+                if (++banner_ == sizeof(banner) - 1) {
+                    endToolChange();
+                    askAll();
+                }
             } else {
                 banner_ = sizeof(banner);
             }
@@ -166,6 +211,9 @@ void MpgArbiter::fromHost(const uint8_t *data, size_t len, uint8_t *tab5, uint8_
             if (on) {
                 if (owner_ != Pendant::Tab5) tab5[i] = '0';
                 if (owner_ != Pendant::Jog3k) jog3k[i] = '0';
+            } else if (tool_owner_ != Pendant::None) {
+                (tool_owner_ == Pendant::Tab5 ? tab5 : jog3k)[i] = '1';
+                tool_shown_ = true;
             }
             tag_ = 0;
         } else if (c == static_cast<uint8_t>(tag[tag_])) {
@@ -193,6 +241,10 @@ void MpgArbiter::disconnected(Pendant p, uint32_t now_ms)
     input(p).len = 0;
     input(p).too_long = false;
     input(p).denied = 0;
+    if (tool_owner_ == p) {
+        tool_owner_ = Pendant::None;
+        stopToolJog();
+    }
     if (claimer_ == p) claimer_ = Pendant::None;    /* a late grant has no owner, see poll() */
     if (owner_ != p) {
         if (toggle_ == Toggle::Claim && claimer_ == Pendant::None) abandoned_ = true;

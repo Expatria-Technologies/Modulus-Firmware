@@ -269,8 +269,108 @@ static void grblhal_restart()
     CHECK(b.arb.owner() == Pendant::None);
 }
 
+/* In a tool change the bridge gives control, grblHAL does not see 0x8B. */
+static void tool_change()
+{
+    for (const Pendant p : {TAB, JOG}) {
+        const Pendant other = p == TAB ? JOG : TAB;
+        Bridge b;
+        std::string &mine = p == TAB ? b.tab5 : b.jog3k, &others = p == TAB ? b.jog3k : b.tab5;
+        const auto report = [&](const std::string &s) { b.tab5.clear(); b.jog3k.clear(); b.host(s); };
+        b.off();
+        b.host("<Tool|MPos:0,0,0>\r\n");
+        b.from(p, TOGGLE);
+        CHECK(b.take() == "A");
+        b.from(p, TOGGLE);                  /* result not seen yet: must not undo the first */
+        CHECK(b.take() == "A");
+        report("<Tool|MPG:0>\r\n");
+        CHECK(mine == "<Tool|MPG:1>\r\n" && others == "<Tool|MPG:0>\r\n");
+        CHECK(b.arb.owner() == p && !b.arb.mpgOn());
+
+        b.from(other, TOGGLE);              /* refused */
+        CHECK(b.take() == "A");
+        CHECK(b.arb.owner() == p);
+
+        b.from(p, "$J=X1\n");
+        b.from(other, "$J=Y1\n\x85");       /* no filter: grblHAL decides */
+        CHECK(b.take() == "$J=X1\n$J=Y1\nC");
+        CHECK(!b.arb.takeDenied(other));
+
+        report("<Jog|MPG:0>\r\n");
+        CHECK(mine == "<Jog|MPG:1>\r\n");
+        b.from(p, TOGGLE);                  /* hand over, stops the jog */
+        CHECK(b.take() == "dCA");
+        b.from(other, TOGGLE);
+        report("<Tool|MPG:0>\r\n");
+        CHECK(mine == "<Tool|MPG:0>\r\n" && others == "<Tool|MPG:1>\r\n");
+        CHECK(b.arb.owner() == other);
+        b.take();
+
+        report("<Hold:0|MPG:0>\r\n");       /* paused */
+        CHECK(b.arb.owner() == other);
+        report("<Run|MPG:0>\r\n");
+        CHECK(others == "<Run|MPG:0>\r\n");
+        CHECK(b.take() == "dA");
+        CHECK(b.arb.owner() == Pendant::None);
+        b.from(p, TOGGLE);                  /* grblHAL decides again */
+        CHECK(b.take() == "T");
+    }
+}
+
+static void tool_change_ends()
+{
+    for (const char *end : {"<Idle>\r\n", "<Alarm:1>\r\n", "\r\nGrblHAL 1.1f\r\n"}) {
+        Bridge b;
+        b.off();
+        b.host("<Tool>\r\n");
+        b.from(JOG, TOGGLE);
+        b.host("<Tool|MPG:0>\r\n");
+        CHECK(b.arb.owner() == JOG);
+        b.host(end);
+        CHECK(b.arb.owner() == Pendant::None);
+    }
+    Bridge b;                               /* Jog that was not entered from Tool */
+    b.off();
+    b.host("<Jog>\r\n");
+    b.from(JOG, TOGGLE);
+    CHECK(b.take() == "T");
+}
+
+static void tool_change_holder_lost()
+{
+    Bridge b;
+    b.off();
+    b.host("<Tool>\r\n");
+    b.from(TAB, TOGGLE);
+    b.host("<Tool|MPG:0>\r\n<Jog>\r\n");
+    b.take();
+    b.arb.disconnected(JOG, b.now);
+    CHECK(b.take() == "" && b.arb.owner() == TAB);
+    b.arb.disconnected(TAB, b.now);
+    CHECK(b.take() == "dC" && b.arb.owner() == Pendant::None);
+    b.run(3000);
+    CHECK(b.take() == "");
+}
+
+/* A pendant with grblHAL's own MPG control starts the change: nothing added. */
+static void tool_change_in_mpg_mode()
+{
+    Bridge b;
+    b.own(JOG);
+    b.host("<Tool>\r\n");
+    b.from(TAB, TOGGLE);
+    CHECK(b.take() == "A" && b.arb.owner() == JOG);
+    b.from(JOG, TOGGLE);
+    CHECK(b.take() == "dT");
+    b.host("<Tool|MPG:0>\r\n");
+    b.from(TAB, TOGGLE);
+    b.host("<Tool|MPG:0>\r\n");
+    CHECK(b.arb.owner() == TAB);
+}
+
 int main()
 {
+    tool_change(); tool_change_ends(); tool_change_holder_lost(); tool_change_in_mpg_mode();
     claim_and_masking(); second_claim(); release(); refused_by_grblhal(); late_grant(); lines();
     realtime_from_both(); owner_lost_idle(); owner_lost_running(); owner_lost_jogging();
     release_retried(); other_lost(); claimer_lost(); bridge_restart(); grblhal_restart();

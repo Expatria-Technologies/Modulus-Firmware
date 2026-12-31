@@ -38,7 +38,7 @@ pub fn stateIsBusy(state: @import("../cnc_state.zig").MachineState) bool {
 /// faster rate the pendant sends no polls at all.
 pub const status_interval_ms: u32 = 300;
 /// Same, while in MPG mode (the pendant owns the controller: live DRO for jogging)
-/// or in a tool change (the wheel jogs to the tool).
+/// or in a tool change (the wheel can jog to the tool).
 pub const status_interval_mpg_ms: u32 = 100;
 
 pub fn statusIntervalMs(fast: bool) u32 {

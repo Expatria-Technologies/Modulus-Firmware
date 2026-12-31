@@ -162,6 +162,26 @@ test "cnc: refused MPG claim turns the badge off and is reported once" {
     try testing.expect(!drv.takeMpgRefused());
 }
 
+test "cnc: MPG turns off when the controller ends control" {
+    var drv = Driver.init(.{});
+    drv.setSendFn(struct {
+        fn send(_: []const u8) bool {
+            return true;
+        }
+    }.send);
+    drv.onConnect(0);
+    drv.feed("GrblHAL 1.1f\n<Tool|MPos:0.000,0.000,0.000|FS:0,0>\n");
+    drv.poll(0);
+    drv.cmdMpgToggle();
+    drv.feed("<Tool|MPos:0,0,0|MPG:1>\n");
+    drv.poll(100);
+    try testing.expect(drv.status().mpg_active);
+    drv.feed("<Run|MPos:0,0,0|MPG:0>\n");
+    drv.poll(200);
+    try testing.expect(!drv.status().mpg_active);
+    try testing.expect(!drv.takeMpgRefused());
+}
+
 test "cnc: driver mpg toggle skips 0x8B when local matches remote" {
     var drv = Driver.init(.{});
     var tx_len: usize = 0;

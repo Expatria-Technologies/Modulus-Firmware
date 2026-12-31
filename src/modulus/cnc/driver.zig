@@ -29,6 +29,8 @@ pub const Driver = struct {
     initialized: bool = false,
     mpg_user_wants_off: bool = false,
     mpg_local_armed: bool = false,
+    /// `|MPG:1` in the last report, to see when control ends.
+    mpg_was_remote: bool = false,
     /// A 0x8B claim was sent and its result is not known yet.
     mpg_claim_pending: bool = false,
     mpg_claim_timed: bool = false,
@@ -211,6 +213,14 @@ pub const Driver = struct {
             self.snapshot.step_size = step_size;
             self.snapshot.jog_mode = jog_mode;
             self.snapshot.units_mm = units_mm;
+
+            // Control ended (released, or the tool change is over): disarm, so
+            // that MPG does not stay on here and the next press claims again.
+            if (self.mpg_was_remote and !self.snapshot.mpg_remote) {
+                self.mpg_local_armed = false;
+                self.mpg_user_wants_off = false;
+            }
+            self.mpg_was_remote = self.snapshot.mpg_remote;
 
             self.checkMpgClaim(tick_ms);
             if (self.snapshot.mpg_remote) {
