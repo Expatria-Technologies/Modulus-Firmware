@@ -104,6 +104,20 @@ static size_t pending_locked(void)
 
 /* ── Module -> grblHAL ──────────────────────────────────────────────────── */
 
+/* Take waiting line data up to and including the first line end: a frame never
+ * holds data of two lines. grblHAL has room for only one complete line outside
+ * MPG mode, and executes it before it reads the next frame. Caller holds s_lock. */
+static size_t take_line_locked(uint8_t *data, size_t max)
+{
+    size_t n = 0;
+    while (n < max && xStreamBufferReceive(s_line, &data[n], 1, 0) == 1) {
+        const uint8_t c = data[n++];
+        if (c == '\n' || c == '\r') break;
+    }
+    if (n) s_line_started = data[n - 1] != '\n' && data[n - 1] != '\r' && data[n - 1] != 0x8B;
+    return n;
+}
+
 /* Caller holds s_lock. */
 static void assert_if_pending_locked(void)
 {
@@ -227,11 +241,7 @@ static void tx_task(void *)
 
         xSemaphoreTake(s_lock, portMAX_DELAY);
         n = xStreamBufferReceive(s_rt, frame + 1, I2C_LINK_MAX_DATA, 0);
-        if (n < I2C_LINK_MAX_DATA) {
-            const size_t got = xStreamBufferReceive(s_line, frame + 1 + n, I2C_LINK_MAX_DATA - n, 0);
-            n += got;
-            if (got) s_line_started = frame[n] != '\n' && frame[n] != 0x8B;
-        }
+        n += take_line_locked(frame + 1 + n, I2C_LINK_MAX_DATA - n);
         more = pending_locked() > 0;
         if (!more) kpstr_set_locked(false);
         xSemaphoreGive(s_lock);

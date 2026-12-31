@@ -12,6 +12,11 @@
  *   - All other realtime bytes pass from either pendant at any time.
  *   - Lines pass whole. While MPG mode is on only the owner's lines pass, the
  *     other pendant gets error:78 (access denied).
+ *   - During a tool change grblHAL refuses MPG mode, so there the bridge gives
+ *     control of jogging by itself: 0x8B is not forwarded and the holder gets
+ *     |MPG:1 where grblHAL sent |MPG:0. grblHAL is not in MPG mode, so lines
+ *     still pass from either pendant. A pendant only jogs while it has |MPG:1.
+ *     Control ends when the tool change does.
  *   - When the owner disconnects MPG mode is switched off once the machine is
  *     at rest.
  *
@@ -68,7 +73,7 @@ public:
      * from grblHAL. Call until it returns false. */
     bool takeDenied(Pendant p);
 
-    Pendant owner() const { return owner_; }
+    Pendant owner() const { return tool_owner_ != Pendant::None ? tool_owner_ : owner_; }
     bool mpgOn() const { return mpg_ == Mpg::On; }
 
 private:
@@ -88,6 +93,9 @@ private:
     void sendToggle(Toggle kind, uint32_t now_ms);
     void onMpgReport(bool on, uint32_t now_ms);
     void onState(uint32_t now_ms);
+    void onToolToggle(Pendant p);
+    void stopToolJog();
+    void endToolChange();
     void askAll();
 
     MpgHost &host_;
@@ -101,6 +109,10 @@ private:
     bool     on_confirmed_ = false;     /* |MPG:1 seen since the last toggle was settled */
     uint32_t toggle_ms_ = 0;
     Pendant  claimer_ = Pendant::None;
+
+    bool     tool_change_ = false;      /* in Tool, or a state entered from it */
+    Pendant  tool_owner_ = Pendant::None;   /* control given by the bridge */
+    bool     tool_shown_ = false;       /* and reported to that pendant */
 
     bool     abandoned_ = false;        /* owner lost, MPG mode still on */
     bool     resting_ = false;
