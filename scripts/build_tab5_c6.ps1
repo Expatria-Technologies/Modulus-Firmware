@@ -14,20 +14,9 @@ $C6Dir = Join-Path $RepoRoot "firmware\tab5-c6"
 
 function Ensure-IdfEnv {
     param([string]$PathOverride)
-    if ($PathOverride) { $env:IDF_PATH = $PathOverride }
-    if (-not $env:IDF_PATH) {
-        $default = "C:\Espressif\frameworks\esp-idf-v6.0.1"
-        if (Test-Path $default) {
-            $env:IDF_PATH = $default
-            Write-Host "==> IDF_PATH default: $env:IDF_PATH"
-        }
-    }
-    if (-not $env:IDF_PATH) {
-        Write-Error "IDF_PATH not set - pass -IdfPath or run ESP-IDF export.ps1"
-    }
-    $export = Join-Path $env:IDF_PATH "export.ps1"
-    if (-not (Test-Path $export)) { Write-Error "Missing export.ps1 at $export" }
-    & $export | Out-Null
+    # Finds ESP-IDF 6.0.1 (EIM or classic layout) and runs its export.ps1.
+    . "$PSScriptRoot\_idf_env.ps1"
+    Enter-ModulusIdf -IdfPath $PathOverride
 }
 
 if (-not (Test-Path $C6Dir)) {
