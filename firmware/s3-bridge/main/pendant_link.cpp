@@ -42,23 +42,46 @@ static SemaphoreHandle_t    s_mu = nullptr;             /* guards s_arbiter */
 static StreamBufferHandle_t s_usb = nullptr;            /* grblHAL -> Jog3K */
 static std::atomic<bool>    s_jog3k{false};
 static std::atomic<uint32_t> s_usb_drops{0};
+static TaskHandle_t         s_usb_task = nullptr;
+static UsbPacketNumbers     s_numbers;                  /* only used by the shell task */
+static std::atomic<uint8_t> s_last_realtime{0}, s_last_line{0};
+static std::atomic<bool>    s_welcome_due{false}, s_confirm_due{false};
 
 static uint32_t now_ms(void)
 {
     return xTaskGetTickCount() * portTICK_PERIOD_MS;
 }
 
+static void usb_write(const uint8_t *data, size_t len)
+{
+    size_t sent = 0;
+    while (sent < len && s_jog3k.load(std::memory_order_acquire)) {
+        const int w = usb_serial_jtag_write_bytes(data + sent, len - sent, pdMS_TO_TICKS(kUsbWriteMs));
+        if (w > 0) sent += static_cast<size_t>(w);
+    }
+}
+
 /* Writing to USB can wait for the Jog3K, so it has its own task: that must not
  * hold up the radio or the I2C link. */
 static void usb_tx_task(void *)
 {
-    uint8_t buf[64];
+    uint8_t out[USB_PACKET_MAX_SIZE];
+    uint8_t data[USB_PACKET_MAX_DATA];
+    uint8_t number = 0;
     for (;;) {
-        const size_t n = xStreamBufferReceive(s_usb, buf, sizeof(buf), portMAX_DELAY);
-        size_t sent = 0;
-        while (sent < n && s_jog3k.load(std::memory_order_acquire)) {
-            const int w = usb_serial_jtag_write_bytes(buf + sent, n - sent, pdMS_TO_TICKS(kUsbWriteMs));
-            if (w > 0) sent += static_cast<size_t>(w);
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        for (;;) {
+            if (s_welcome_due.exchange(false)) {
+                number = 0;
+                usb_write(out, usbPacketBuild(out, USB_PACKET_WELCOME, 0, &USB_PACKET_VERSION, 1));
+            }
+            const bool confirm = s_confirm_due.exchange(false);
+            data[0] = s_last_realtime.load();
+            data[1] = s_last_line.load();
+            const size_t n = xStreamBufferReceive(s_usb, data + 2, sizeof(data) - 2, 0);
+            if (!n && !confirm) break;
+            number = usbPacketNext(number);
+            usb_write(out, usbPacketBuild(out, USB_PACKET_TEXT, number, data, n + 2));
         }
     }
 }
@@ -71,6 +94,7 @@ static void to_jog3k(const uint8_t *data, size_t len)
         return;
     }
     (void)xStreamBufferSend(s_usb, data, len, 0);
+    xTaskNotifyGive(s_usb_task);
 }
 
 void pendant_link_init(void)
@@ -78,7 +102,7 @@ void pendant_link_init(void)
     s_mu = xSemaphoreCreateMutex();
     s_usb = xStreamBufferCreate(kUsbBufSize, 1);
     ESP_ERROR_CHECK((s_mu && s_usb) ? ESP_OK : ESP_ERR_NO_MEM);
-    xTaskCreatePinnedToCore(usb_tx_task, "jog3k_tx", 3072, nullptr, 6, nullptr, 1);
+    xTaskCreatePinnedToCore(usb_tx_task, "jog3k_tx", 3072, nullptr, 6, &s_usb_task, 1);
 }
 
 static void from_pendant(Pendant p, const uint8_t *data, size_t len)
@@ -97,7 +121,31 @@ static void disconnected(Pendant p)
 }
 
 void pendant_link_from_tab5(const uint8_t *data, size_t len)  { from_pendant(Pendant::Tab5, data, len); }
-void pendant_link_from_jog3k(const uint8_t *data, size_t len) { from_pendant(Pendant::Jog3k, data, len); }
+
+bool pendant_link_is_hello(const UsbPacket &p)
+{
+    return p.type == USB_PACKET_HELLO && p.len == 1 && p.data[0] == USB_PACKET_VERSION;
+}
+
+void pendant_link_from_jog3k(const UsbPacket &p)
+{
+    if (pendant_link_is_hello(p)) {
+        /* The Jog3K has restarted or lost the connection, so it starts again without control. */
+        disconnected(Pendant::Jog3k);
+        s_numbers = {};
+        s_last_realtime.store(0);
+        s_last_line.store(0);
+        s_welcome_due.store(true);
+    } else if (p.type == USB_PACKET_REALTIME || p.type == USB_PACKET_LINE) {
+        if (s_numbers.accept(p)) from_pendant(Pendant::Jog3k, p.data, p.len);
+        s_last_realtime.store(s_numbers.realtime);
+        s_last_line.store(s_numbers.line);
+        s_confirm_due.store(true);
+    } else {
+        return;
+    }
+    xTaskNotifyGive(s_usb_task);
+}
 
 void pendant_link_jog3k_connected(void)
 {

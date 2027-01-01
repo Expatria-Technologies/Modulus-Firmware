@@ -150,7 +150,7 @@ static void realtime_from_both()
     b.own(TAB);
     for (const Pendant p : {TAB, JOG}) {
         b.from(p, "!~\x18\x85\x90?");
-        CHECK(b.take() == "!~\x18" "C\x90?");
+        CHECK(b.take() == (p == TAB ? "!~\x18" "DC\x90?" : "!~\x18" "C\x90?"));
     }
 }
 
@@ -199,6 +199,39 @@ static void owner_lost_jogging()
     b.host("<Jog|MPos:0,0,0>\r\n");
     b.arb.disconnected(JOG, b.now);
     CHECK(b.take() == "DC");
+}
+
+/* The last line can reach grblHAL just before its owner is gone. */
+static void owner_lost_before_jog()
+{
+    Bridge b;
+    b.own(JOG);
+    b.arb.disconnected(JOG, b.now);
+    CHECK(b.take() == "d");
+    b.host("<Jog|MPos:0,0,0>\r\n<Jog|MPos:1,0,0>\r\n");
+    CHECK(b.take() == "C");
+}
+
+/* A cancel overtakes queued lines, so they have to go. */
+static void jog_cancel()
+{
+    Bridge b;
+    b.own(JOG);
+    b.from(JOG, "$J=X1\n\x85");
+    CHECK(b.take() == "$J=X1\nDC");
+    b.from(TAB, "\x85");                     /* the lines are not its own */
+    CHECK(b.take() == "C");
+    b.from(JOG, TOGGLE);
+    b.from(JOG, "\x85");                     /* must not drop the queued toggle */
+    CHECK(b.take() == "dTC");
+
+    Bridge t;
+    t.off();
+    t.host("<Tool>\r\n");
+    t.from(JOG, TOGGLE);
+    t.take();
+    t.from(JOG, "$J=X1\n\x85");
+    CHECK(t.take() == "$J=X1\ndC");
 }
 
 static void release_retried()
@@ -373,7 +406,7 @@ int main()
     tool_change(); tool_change_ends(); tool_change_holder_lost(); tool_change_in_mpg_mode();
     claim_and_masking(); second_claim(); release(); refused_by_grblhal(); late_grant(); lines();
     realtime_from_both(); owner_lost_idle(); owner_lost_running(); owner_lost_jogging();
-    release_retried(); other_lost(); claimer_lost(); bridge_restart(); grblhal_restart();
+    owner_lost_before_jog(); jog_cancel(); release_retried(); other_lost(); claimer_lost(); bridge_restart(); grblhal_restart();
     puts(failures ? "FAILED" : "all passed");
     return failures != 0;
 }
