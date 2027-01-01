@@ -60,6 +60,10 @@ jobs:
 
       - name: IDF build
         working-directory: firmware/tab5
+        env:
+          # As in scripts/build_tab5.ps1. The check can fail configure on Kconfig
+          # options that only newer component releases define.
+          IDF_COMPONENT_CHECK_NEW_VERSION: "0"
         run: |
           export ZIG_EXE="$(command -v zig)"
           export ZIG_LIB_DIR="$(zig env | python3 -c "import sys,re; m=re.search(r'lib_dir = \"([^\"]+)\"', sys.stdin.read()); print(m.group(1) if m else '')")"
