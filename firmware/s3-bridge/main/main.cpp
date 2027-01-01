@@ -470,27 +470,30 @@ static bool is_exit_line(const uint8_t* line, int len)
 }
 
 #if CONFIG_S3_BRIDGE_HOST_I2C
-static constexpr uint8_t  kJog3kHello     = 0x87;
-static constexpr uint32_t kJog3kSilenceMs = 3000;   /* it polls every 100 ms */
+static constexpr uint32_t kJog3kSilenceMs = 3000;   /* it polls at least every second */
 
 /* The USB port belongs to the Jog3K until it is unplugged or stops polling. */
-static void jog3k_session(uint8_t first)
+static void jog3k_session(UsbPacketReader &reader, const UsbPacket &hello)
 {
     uint8_t buf[64];
+    UsbPacket packet;
     TickType_t last = xTaskGetTickCount();
 
     espnow_trace_set(false);        /* writes to this port */
     pendant_link_jog3k_connected();
-    pendant_link_from_jog3k(&first, 1);
+    pendant_link_from_jog3k(hello);
     for (;;) {
         const int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), pdMS_TO_TICKS(5));
         const TickType_t now = xTaskGetTickCount();
-        if (n > 0) {
-            last = now;
-            pendant_link_from_jog3k(buf, static_cast<size_t>(n));
-        } else if (!usb_serial_jtag_is_connected() || now - last >= pdMS_TO_TICKS(kJog3kSilenceMs)) {
-            break;
-        }
+        int i = 0;
+        do {
+            if (i < n) reader.add(buf[i], now * portTICK_PERIOD_MS);
+            while (reader.next(packet, now * portTICK_PERIOD_MS)) {
+                last = now;
+                pendant_link_from_jog3k(packet);
+            }
+        } while (++i < n);
+        if ((n <= 0 && !usb_serial_jtag_is_connected()) || now - last >= pdMS_TO_TICKS(kJog3kSilenceMs)) break;
     }
     pendant_link_jog3k_disconnected();
 }
@@ -502,6 +505,9 @@ static void shell_task(void* arg)
     int  pos = 0;
     uint8_t gline[256];   /* grbl pass-through line (grblHAL max is 256) */
     int  gpos = 0;
+#if CONFIG_S3_BRIDGE_HOST_I2C
+    UsbPacketReader reader;
+#endif
 
     printf("\r\nModulus S3 bridge ready (%s, %s link to grblHAL). Type 'status' or 'help'.\r\n",
            bridge_board_get()->id, host_link_name());
@@ -520,13 +526,17 @@ static void shell_task(void* arg)
         const int ch = byte;
 
 #if CONFIG_S3_BRIDGE_HOST_I2C
-        /* A Jog3K is the USB host on this port. It starts with a request for a
-         * full status report, which nobody types. What is in the line before it
-         * can be left over from a session that ended, so that does not matter. */
-        if (byte == kJog3kHello && !s_passthrough.load(std::memory_order_relaxed)) {
+        /* A Jog3K is the USB host on this port. It starts with a Hello packet,
+         * whatever is left in the line from before. */
+        UsbPacket packet;
+        const uint32_t now_ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
+        bool hello = false;
+        reader.add(byte, now_ms);
+        while (!hello && reader.next(packet, now_ms)) hello = pendant_link_is_hello(packet);
+        if (hello && !s_passthrough.load(std::memory_order_relaxed)) {
             pos = 0;
             line[0] = '\0';
-            jog3k_session(byte);
+            jog3k_session(reader, packet);
             printf("\r\n> ");
             continue;
         }

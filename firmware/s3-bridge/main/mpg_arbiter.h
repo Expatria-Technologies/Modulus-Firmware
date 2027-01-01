@@ -10,6 +10,8 @@
  *   - Everything from grblHAL goes to both. The one difference: a pendant that
  *     is not the owner gets |MPG:0 where grblHAL sent |MPG:1.
  *   - All other realtime bytes pass from either pendant at any time.
+ *   - A jog cancel from the pendant in control also drops its queued lines, a
+ *     reset (Halt) from either pendant those of both.
  *   - Lines pass whole. While MPG mode is on only the owner's lines pass, the
  *     other pendant gets error:78 (access denied).
  *   - During a tool change grblHAL refuses MPG mode, so there the bridge gives
@@ -44,6 +46,9 @@ public:
     /* Drop lines that grblHAL has not read. With keep_started a line it has
      * read in part is kept. */
     virtual void discardLines(bool keep_started) = 0;
+    /* Drop all of them, and end a line it has read in part so that it is
+     * refused. For use when grblHAL would keep the start of it. */
+    virtual void spoilLines() = 0;
 };
 
 class MpgArbiter {
@@ -90,6 +95,8 @@ private:
     Input &input(Pendant p) { return in_[p == Pendant::Jog3k ? 1 : 0]; }
     void onToggle(Pendant p, uint32_t now_ms);
     void onLine(Pendant p, Input &in);
+    void onJogCancel(Pendant p);
+    void onReset();
     void sendToggle(Toggle kind, uint32_t now_ms);
     void onMpgReport(bool on, uint32_t now_ms);
     void onState(uint32_t now_ms);

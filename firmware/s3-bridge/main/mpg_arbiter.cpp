@@ -7,6 +7,7 @@ static constexpr uint8_t kStatus     = '?';
 static constexpr uint8_t kStatusAll  = 0x87;
 static constexpr uint8_t kJogCancel  = 0x85;
 static constexpr uint8_t kMpgToggle  = 0x8B;
+static constexpr uint8_t kReset      = 0x18;
 
 static bool is_realtime(uint8_t c)
 {
@@ -91,6 +92,29 @@ void MpgArbiter::onToggle(Pendant p, uint32_t now_ms)
     }
 }
 
+/* The cancel overtakes queued lines, which would then still run after it. */
+void MpgArbiter::onJogCancel(Pendant p)
+{
+    if (tool_owner_ == p)
+        host_.discardLines(true);       /* outside MPG mode grblHAL keeps the start of a line */
+    else if (owner_ == p && toggle_ == Toggle::None)    /* a toggle is queued with the lines */
+        host_.discardLines(false);
+    host_.realtime(kJogCancel);
+}
+
+/* Nothing sent before a Halt may run after it. */
+void MpgArbiter::onReset()
+{
+    for (Input &in : in_) {
+        if (in.len) in.too_long = true;     /* refused when the rest of it arrives */
+    }
+    if (mpg_ == Mpg::On)
+        host_.discardLines(false);          /* the reset clears grblHAL's input */
+    else
+        host_.spoilLines();                 /* and here it does not */
+    host_.realtime(kReset);
+}
+
 void MpgArbiter::onLine(Pendant p, Input &in)
 {
     const bool releasing = toggle_ == Toggle::Release;
@@ -107,6 +131,10 @@ void MpgArbiter::fromPendant(Pendant p, const uint8_t *data, size_t len, uint32_
         const uint8_t c = data[i];
         if (c == kMpgToggle) {
             onToggle(p, now_ms);
+        } else if (c == kJogCancel) {
+            onJogCancel(p);
+        } else if (c == kReset) {
+            onReset();
         } else if (is_realtime(c)) {
             host_.realtime(c);
         } else if (c == '\n' || c == '\r') {
@@ -150,10 +178,13 @@ void MpgArbiter::onMpgReport(bool on, uint32_t now_ms)
 
 void MpgArbiter::onState(uint32_t now_ms)
 {
-    memcpy(last_state_, state_, sizeof(last_state_));
     const bool rest = strcmp(state_, "Idle") == 0 || strcmp(state_, "Alarm") == 0 ||
                       strcmp(state_, "Sleep") == 0;
     if (rest && !resting_) rest_ms_ = now_ms;
+    /* Started by the last line of an owner that is gone. */
+    if (abandoned_ && mpg_ == Mpg::On && strcmp(state_, "Jog") == 0 && strcmp(last_state_, "Jog") != 0)
+        host_.realtime(kJogCancel);
+    memcpy(last_state_, state_, sizeof(last_state_));
     resting_ = rest;
 
     /* grblHAL also reports Tool while it moves by itself to complete the change. */

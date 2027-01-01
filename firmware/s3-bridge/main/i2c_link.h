@@ -43,6 +43,8 @@ bool     i2c_link_send_line(const uint8_t *data, size_t len);
 void     i2c_link_send_mpg_toggle(void);
 /* Drop queued lines; keep_started keeps the rest of a line read in part. */
 void     i2c_link_discard_lines(bool keep_started);
+/* Drop queued lines and make grblHAL refuse one it has read in part. */
+void     i2c_link_spoil_lines(void);
 
 bool     i2c_link_self_check(void);
 void     i2c_link_reset_stats(void);
