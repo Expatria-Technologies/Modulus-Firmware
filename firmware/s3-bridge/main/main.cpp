@@ -521,10 +521,9 @@ static void shell_task(void* arg)
 
 #if CONFIG_S3_BRIDGE_HOST_I2C
         /* A Jog3K is the USB host on this port. It starts with a request for a
-         * full status report, which nobody types at the start of a line. If it
-         * did not get an answer there can be status requests before it. */
-        if (byte == kJog3kHello && !s_passthrough.load(std::memory_order_relaxed) &&
-            (int)strspn(line, "?") >= pos) {
+         * full status report, which nobody types. What is in the line before it
+         * can be left over from a session that ended, so that does not matter. */
+        if (byte == kJog3kHello && !s_passthrough.load(std::memory_order_relaxed)) {
             pos = 0;
             line[0] = '\0';
             jog3k_session(byte);
