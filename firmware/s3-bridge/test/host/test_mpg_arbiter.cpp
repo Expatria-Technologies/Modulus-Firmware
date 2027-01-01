@@ -10,7 +10,7 @@ static const char TOGGLE[] = "\x8B";
 static const Pendant TAB = Pendant::Tab5, JOG = Pendant::Jog3k;
 
 /* Records what grblHAL gets: T = toggle, A = 0x87, C = jog cancel, D/d = discard
- * all / keep the started line, other bytes and lines as they are. */
+ * all / keep the started line, S = spoil it, other bytes and lines as they are. */
 struct Bridge : MpgHost {
     std::string sent, tab5, jog3k;
     bool full = false;
@@ -24,6 +24,7 @@ struct Bridge : MpgHost {
     }
     void mpgToggle() override { sent += 'T'; }
     void discardLines(bool keep) override { sent += keep ? 'd' : 'D'; }
+    void spoilLines() override { sent += 'S'; }
 
     void from(Pendant p, const std::string &s) { arb.fromPendant(p, (const uint8_t *)s.data(), s.size(), now); }
     void host(const std::string &s) {
@@ -150,7 +151,7 @@ static void realtime_from_both()
     b.own(TAB);
     for (const Pendant p : {TAB, JOG}) {
         b.from(p, "!~\x18\x85\x90?");
-        CHECK(b.take() == (p == TAB ? "!~\x18" "DC\x90?" : "!~\x18" "C\x90?"));
+        CHECK(b.take() == (p == TAB ? "!~D\x18" "DC\x90?" : "!~D\x18" "C\x90?"));
     }
 }
 
@@ -232,6 +233,26 @@ static void jog_cancel()
     t.take();
     t.from(JOG, "$J=X1\n\x85");
     CHECK(t.take() == "$J=X1\ndC");
+}
+
+/* Halt drops the lines of both pendants, whoever sends it. */
+static void halt()
+{
+    for (const Pendant p : {TAB, JOG}) {
+        Bridge b;
+        b.own(TAB);
+        b.from(TAB, "$J=X1\nG0X");
+        b.from(p, "\x18");
+        CHECK(b.take() == "$J=X1\nD\x18");
+        b.from(TAB, "5\n$X\n");             /* the rest of a line from before it */
+        CHECK(b.take() == "$X\n" && b.arb.takeDenied(TAB));
+
+        Bridge t;
+        t.off();
+        t.host("<Tool>\r\n");
+        t.from(p, "$J=X1\n\x18");
+        CHECK(t.take() == "$J=X1\nS\x18");
+    }
 }
 
 static void release_retried()
@@ -406,7 +427,7 @@ int main()
     tool_change(); tool_change_ends(); tool_change_holder_lost(); tool_change_in_mpg_mode();
     claim_and_masking(); second_claim(); release(); refused_by_grblhal(); late_grant(); lines();
     realtime_from_both(); owner_lost_idle(); owner_lost_running(); owner_lost_jogging();
-    owner_lost_before_jog(); jog_cancel(); release_retried(); other_lost(); claimer_lost(); bridge_restart(); grblhal_restart();
+    owner_lost_before_jog(); jog_cancel(); halt(); release_retried(); other_lost(); claimer_lost(); bridge_restart(); grblhal_restart();
     puts(failures ? "FAILED" : "all passed");
     return failures != 0;
 }

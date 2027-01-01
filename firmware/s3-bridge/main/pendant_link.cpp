@@ -32,6 +32,7 @@ public:
     bool line(const uint8_t *data, size_t len) override     { return i2c_link_send_line(data, len); }
     void mpgToggle() override                               { i2c_link_send_mpg_toggle(); }
     void discardLines(bool keep_started) override           { i2c_link_discard_lines(keep_started); }
+    void spoilLines() override                              { i2c_link_spoil_lines(); }
 };
 
 }

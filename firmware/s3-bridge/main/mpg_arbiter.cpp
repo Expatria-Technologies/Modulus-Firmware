@@ -7,6 +7,7 @@ static constexpr uint8_t kStatus     = '?';
 static constexpr uint8_t kStatusAll  = 0x87;
 static constexpr uint8_t kJogCancel  = 0x85;
 static constexpr uint8_t kMpgToggle  = 0x8B;
+static constexpr uint8_t kReset      = 0x18;
 
 static bool is_realtime(uint8_t c)
 {
@@ -101,6 +102,19 @@ void MpgArbiter::onJogCancel(Pendant p)
     host_.realtime(kJogCancel);
 }
 
+/* Nothing sent before a Halt may run after it. */
+void MpgArbiter::onReset()
+{
+    for (Input &in : in_) {
+        if (in.len) in.too_long = true;     /* refused when the rest of it arrives */
+    }
+    if (mpg_ == Mpg::On)
+        host_.discardLines(false);          /* the reset clears grblHAL's input */
+    else
+        host_.spoilLines();                 /* and here it does not */
+    host_.realtime(kReset);
+}
+
 void MpgArbiter::onLine(Pendant p, Input &in)
 {
     const bool releasing = toggle_ == Toggle::Release;
@@ -119,6 +133,8 @@ void MpgArbiter::fromPendant(Pendant p, const uint8_t *data, size_t len, uint32_
             onToggle(p, now_ms);
         } else if (c == kJogCancel) {
             onJogCancel(p);
+        } else if (c == kReset) {
+            onReset();
         } else if (is_realtime(c)) {
             host_.realtime(c);
         } else if (c == '\n' || c == '\r') {

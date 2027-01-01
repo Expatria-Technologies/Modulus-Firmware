@@ -175,6 +175,18 @@ void i2c_link_discard_lines(bool keep_started)
     xSemaphoreGive(s_lock);
 }
 
+void i2c_link_spoil_lines(void)
+{
+    static const uint8_t spoil[] = { '@', '\n' };   /* not valid in a block */
+    if (!s_lock) return;
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    (void)xStreamBufferReset(s_line);
+    if (s_line_started) (void)xStreamBufferSend(s_line, spoil, sizeof(spoil), 0);
+    assert_if_pending_locked();
+    xSemaphoreGive(s_lock);
+}
+
 void i2c_link_send(const uint8_t *data, size_t len)
 {
     if (!data || len == 0 || !s_lock) return;
