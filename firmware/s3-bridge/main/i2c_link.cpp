@@ -52,6 +52,7 @@ static constexpr size_t   kRxQueueDepth  = 32;    /* write frames from grblHAL *
 static constexpr size_t   kCoalesceMax   = PENDANT_LINK_BATCH_MAX;   /* grblHAL -> pendants batch size */
 static constexpr uint32_t kSlaveWriteMs  = 10;
 static constexpr uint32_t kReadTimeoutMs = 250;   /* KPSTR held this long unread: give up */
+static constexpr int64_t  kFrameUs       = 5000;  /* grblHAL has read a frame by then, also at 100 kHz */
 static constexpr uint32_t kRestrobeUs    = 100;   /* KPSTR released this long before re-assert */
 
 typedef struct {
@@ -77,6 +78,7 @@ static std::atomic<bool>     s_repeat{false};    /* grblHAL asked for the last f
 static uint8_t               s_last_frame[I2C_LINK_FRAME_SIZE];
 static bool                  s_have_last = false;
 static uint8_t               s_seq = 0;
+static int64_t               s_frame_us = 0;     /* when the last frame was built, guarded by s_lock */
 static std::atomic<uint32_t> s_frames_written{0};
 static std::atomic<uint32_t> s_drops{0};
 static std::atomic<uint32_t> s_bad_frames{0};
@@ -122,9 +124,10 @@ static size_t take_line_locked(uint8_t *data, size_t max)
 static void assert_if_pending_locked(void)
 {
     if (pending_locked() > 0 && !s_kpstr_low.load(std::memory_order_relaxed)) {
-        /* KPSTR going low from idle: grblHAL is not reading now, so this is a
-         * safe point to drop anything an aborted read left in the TX FIFO. */
-        if (s_dev) (void)i2c_slave_reset_tx_fifo(s_dev);
+        /* KPSTR going low from idle: drop anything an aborted read left in the
+         * TX FIFO. KPSTR is released before the last frame has gone out, so not
+         * while grblHAL may still be reading that one: it would lose its end. */
+        if (s_dev && esp_timer_get_time() - s_frame_us >= kFrameUs) (void)i2c_slave_reset_tx_fifo(s_dev);
         kpstr_set_locked(true);
     }
 }
@@ -237,6 +240,7 @@ static void tx_task(void *)
             memcpy(frame, s_last_frame, sizeof(frame));
             xSemaphoreTake(s_lock, portMAX_DELAY);
             more = pending_locked() > 0;
+            s_frame_us = esp_timer_get_time();
             if (!more) kpstr_set_locked(false);
             xSemaphoreGive(s_lock);
             frame[0] = static_cast<uint8_t>((frame[0] & ~I2C_LINK_HDR_MORE) | (more ? I2C_LINK_HDR_MORE : 0));
@@ -255,6 +259,7 @@ static void tx_task(void *)
         n = xStreamBufferReceive(s_rt, frame + 1, I2C_LINK_MAX_DATA, 0);
         n += take_line_locked(frame + 1 + n, I2C_LINK_MAX_DATA - n);
         more = pending_locked() > 0;
+        s_frame_us = esp_timer_get_time();
         if (!more) kpstr_set_locked(false);
         xSemaphoreGive(s_lock);
 
